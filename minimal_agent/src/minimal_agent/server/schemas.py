@@ -291,7 +291,7 @@ class RunViewResponse(BaseModel):
     status: str | None = Field(
         default=None,
         description=(
-            "completed | max_turns | abandoned | error; null if the run "
+            "completed | max_turns | abandoned | stopped | error; null if the run "
             "never finalized or was recorded without a run frame."
         ),
     )
@@ -310,7 +310,7 @@ class RunSummaryResponse(BaseModel):
     status: str | None = Field(
         default=None,
         description=(
-            "completed | max_turns | abandoned | error; null if the run "
+            "completed | max_turns | abandoned | stopped | error; null if the run "
             "never finalized or was recorded without a run frame."
         ),
     )

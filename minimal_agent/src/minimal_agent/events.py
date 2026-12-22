@@ -44,6 +44,7 @@ class RunEndStatus(StrEnum):
     COMPLETED = "completed"  # model produced no tool calls
     MAX_TURNS = "max_turns"  # loop budget exhausted
     ABANDONED = "abandoned"  # consumer closed the generator (disconnect)
+    STOPPED = "stopped"  # the host set run()'s stop event
     ERROR = "error"  # an exception escaped the loop
 
 

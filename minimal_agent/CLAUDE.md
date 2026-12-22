@@ -102,6 +102,17 @@ agent.run(context, permission_callback=my_fn)
 | `on_usage` | `(Usage) -> None` | Called after each LLM API call with token counts. Display-only (live counters) — session accounting is automatic via the scope's usage sink |
 | `permission_callback` | `async (str, str) -> bool` | Called when a tool needs user confirmation. Receives `(tool_name, description)`, returns `True` to allow |
 
+### Run hooks: `queue` and `stop`
+
+Two more optional `Agent.run()` arguments steer a run from outside. They are loop-level, not tool-level, so they do **not** go through `ToolContext`.
+
+| Hook | Type | Purpose |
+|---|---|---|
+| `queue` | `MessageQueue` ([src/minimal_agent/agent/queue.py](src/minimal_agent/agent/queue.py)) | Messages that arrive mid-run. The loop calls `drain()`, adds what it gets to the context, calls `delivered(messages)`, then yields them |
+| `stop` | `asyncio.Event` | Set by the host to end the run early. The run ends with `RunEndStatus.STOPPED` |
+
+Both are checked at one point only: after a tool batch, once every tool call has its result (the API rejects a tool call without one). `stop` is checked first, and when it's set the queue is not drained. The queue is not drained after the final answer or on the last turn — those messages stay queued for the host's next run. `MessageQueue` is a Protocol rather than a callback because its two methods are a pair.
+
 ### Adding a new callback
 
 **1. Define the type in `src/minimal_agent/tools/context.py`:**

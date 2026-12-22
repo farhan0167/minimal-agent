@@ -80,7 +80,7 @@ from minimal_agent.tools.builtin import ReadFile, Grep, RunShell
 | `minimal_agent.tools.builtin` | Every built-in tool and its input schema |
 | `minimal_agent.audit` | Session introspection — `session_runs`, `reconstruct_call`, `read_events`, … (see [Observability](#observability)) |
 | `minimal_agent.context_sources` | The `ContextSource` protocol, `Placement`, and the built-in sources |
-| `minimal_agent.agent` | `SessionConfigMismatchError`, `MessageStore`, and the scope internals |
+| `minimal_agent.agent` | `SessionConfigMismatchError`, `MessageStore`, `MessageQueue`, and the scope internals |
 
 Both paths resolve to the same object — `from minimal_agent import LLM` and `from minimal_agent.llm import LLM` are interchangeable — so the deep form never breaks. The short form is just the one worth typing.
 
@@ -155,6 +155,66 @@ session = await agent.load_session("20260408-143022-a1b2")  # id from a previous
 ```
 
 The agent rebuilds the system prompt fresh against the session's persisted workspace (rebuild, don't restore — nothing stale is replayed) and raises `SessionConfigMismatchError` if the session was created with a different model, backend, or workspace.
+
+### Messages mid-run and stopping
+
+Two optional arguments let you steer a run that is already going:
+
+- `queue` takes messages that arrive mid-run, such as a user's correction. Pass any object with two async methods: `drain()` returns the messages waiting now, and `delivered(messages)` is told once they're saved to the conversation.
+- `stop` is an `asyncio.Event`. Set it to end the run early.
+
+The loop checks both at one point: after a batch of tool calls, once every call has its result. A running tool is never cut off, and the next LLM call sees any new messages. A stopped run ends with status `stopped` in its trace.
+
+```python
+# steer.py
+import asyncio
+from pathlib import Path
+
+from minimal_agent import LLM, Agent, Message, Role, Settings
+from minimal_agent.tools.builtin import RunShell
+
+
+class ListQueue:
+    """Holds messages until the agent reaches a safe point."""
+
+    def __init__(self) -> None:
+        self.waiting: list[Message] = []
+
+    async def drain(self) -> list[Message]:
+        taken, self.waiting = self.waiting, []
+        return taken
+
+    async def delivered(self, messages: list[Message]) -> None:
+        pass  # a durable store would mark them done here
+
+
+async def main() -> None:
+    settings = Settings()
+    workspace = Path.cwd()
+    llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
+    agent = Agent(llm=llm, tools=[RunShell(workspace_root=workspace)], workspace_root=workspace)
+    session = await agent.create_session()
+    session.context.add(Message(role=Role.USER, content="Count the Python files here, one folder at a time."))
+
+    queue = ListQueue()
+    stop = asyncio.Event()
+
+    async def change_of_plan() -> None:
+        await asyncio.sleep(5)
+        queue.waiting.append(Message(role=Role.USER, content="Skip the tests folder."))
+        await asyncio.sleep(30)
+        stop.set()  # still going after 35 seconds: end the run
+
+    steering = asyncio.create_task(change_of_plan())
+    async for message in agent.run(session.context, queue=queue, stop=stop):
+        print(f"{message.role}: {message.content}")
+    steering.cancel()
+
+
+asyncio.run(main())
+```
+
+A message that arrives during the final LLM call (the one with no tool calls), or when `max_turns` is reached, stays in the queue. Start a new run for it.
 
 ## Concepts
 

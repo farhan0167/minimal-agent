@@ -5,6 +5,7 @@ LLM configuration. Sessions are instances of that identity — every session
 created by an agent inherits its prompt.
 """
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncGenerator, Callable
@@ -28,6 +29,7 @@ from ..tools.base import BaseTool
 from ..tools.builtin.skill import SkillTool
 from ..tools.context import PermissionCallback
 from .context import Context
+from .queue import MessageQueue
 from .session import (
     Session,
     SessionConfigMismatchError,
@@ -273,6 +275,8 @@ class Agent:
         stream: bool = False,
         on_usage: Optional[OnUsageCallback] = None,
         permission_callback: Optional[PermissionCallback] = None,
+        queue: MessageQueue | None = None,
+        stop: asyncio.Event | None = None,
         reasoning: bool = True,
         effort: ReasoningEffort | None = None,
     ) -> AsyncGenerator[Union[Message, StreamChunk], None]:
@@ -285,7 +289,9 @@ class Agent:
            per the merge rule — the loop sends its output verbatim.
         2. Yield the assistant message.
         3. If tool calls present, dispatch each one, yield results.
-        4. Repeat until no tool calls or max_turns exhausted.
+        4. After the batch: end the run if `stop` is set, otherwise add
+           any messages waiting in `queue`.
+        5. Repeat until no tool calls or max_turns exhausted.
 
         Yield contract:
             Non-streaming (default), each yield is a `Message`.
@@ -298,6 +304,19 @@ class Agent:
         Callbacks:
             on_usage: Called with the Usage from each LLM API call.
             permission_callback: Called when a tool requires user confirmation.
+
+        Run hooks (for hosts that serve a session while it runs):
+            queue: Messages that arrive while the run is going, such as a
+                user's correction. Checked after each tool batch, once every
+                tool call has its result; anything waiting is added to the
+                context, reported with `queue.delivered()`, then yielded. A
+                message that arrives during the final LLM call (no tool calls)
+                is not seen by this run, nor is one waiting when max_turns
+                is reached; both stay in the queue for the host's next run.
+            stop: Set it from outside to end the run early. Checked after
+                each tool batch, before `queue`, so a running tool is never
+                cut off. The run ends with status STOPPED; messages still in
+                the queue stay there for the host to handle.
 
         Reasoning (per-run, not per-agent):
             reasoning: Whether to request a reasoning/thinking trace for this
@@ -338,7 +357,7 @@ class Agent:
         status = RunEndStatus.MAX_TURNS
 
         try:
-            for _turn in range(self._max_turns):
+            for turn in range(self._max_turns):
                 tool_ctx = ToolContext(
                     permission_callback=permission_callback,
                     session=context.session,
@@ -424,6 +443,26 @@ class Agent:
                     parts_msg = Message(role=Role.USER, content=pending_parts)
                     context.add(parts_msg)
                     yield parts_msg
+
+                # Every tool call has its result now, so this is the one
+                # safe point to stop or to let new messages in.
+                if stop is not None and stop.is_set():
+                    status = RunEndStatus.STOPPED
+                    return
+                # On the last turn no LLM call is left to answer them, so
+                # they stay in the queue and the host starts a new run.
+                is_last_turn = turn == self._max_turns - 1
+                if queue is not None and not is_last_turn:
+                    waiting = await queue.drain()
+                    if waiting:
+                        # Save them all and report back before yielding: a
+                        # consumer that closes the generator at a yield must
+                        # not leave saved messages unmarked.
+                        for msg in waiting:
+                            context.add(msg)
+                        await queue.delivered(waiting)
+                        for msg in waiting:
+                            yield msg
         except GeneratorExit:
             # Consumer closed the generator (e.g. client disconnect
             # mid-stream) — record it truthfully rather than silently.
