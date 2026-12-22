@@ -12,7 +12,7 @@ from ..llm.types import ContentPart, Message, Role
 
 class InboxKind(StrEnum):
     USER = "user"
-    WAKE = "wake"
+    REMINDER = "reminder"
     NOTIFICATION = "notification"
 
 
@@ -25,7 +25,7 @@ class ItemStatus(StrEnum):
     FAILED = "failed"
 
 
-_TAGS = {InboxKind.WAKE: "reminder", InboxKind.NOTIFICATION: "notification"}
+_TAGS = {InboxKind.REMINDER: "reminder", InboxKind.NOTIFICATION: "notification"}
 
 
 def utc_now() -> datetime:
@@ -34,7 +34,7 @@ def utc_now() -> datetime:
 
 class InboxItem(BaseModel):
     """Something for a session's agent. USER items are what a person wrote;
-    WAKE and NOTIFICATION items reach the model as a tagged user message, so
+    REMINDER and NOTIFICATION items reach the model as a tagged user message, so
     it knows no person typed them.
 
     run_at is when the item is due (None means now). Items with the same
@@ -74,6 +74,26 @@ class StoredItem(InboxItem):
 
     def order(self) -> tuple[datetime, datetime]:
         return (self.run_at or self.created_at, self.created_at)
+
+    def to_pending(self) -> "PendingItem":
+        return PendingItem(
+            id=self.id,
+            kind=self.kind,
+            content=self.content,
+            run_at=self.run_at,
+            created_at=self.created_at,
+        )
+
+
+class PendingItem(BaseModel):
+    """Something waiting for a session's agent: a queued message, a
+    notification or a reminder."""
+
+    id: str
+    kind: InboxKind
+    content: str | list[ContentPart]
+    run_at: datetime | None
+    created_at: datetime
 
 
 @dataclass

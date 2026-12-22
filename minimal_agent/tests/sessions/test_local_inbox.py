@@ -27,7 +27,7 @@ def user(text: str, session_id: str = "s1", **kwargs) -> InboxItem:
 
 
 async def test_put_then_claim_returns_the_item(inbox):
-    item_id = await inbox.put(user("hi"))
+    item_id, _ = await inbox.put(user("hi"))
 
     claim = await inbox.claim("s1")
 
@@ -70,46 +70,50 @@ async def test_same_dedupe_key_is_stored_once(inbox):
     first = await inbox.put(user("hi", dedupe_key="slack:1"))
     second = await inbox.put(user("hi again", dedupe_key="slack:1"))
 
-    assert first == second
+    assert first[1] is True
+    assert second == (first[0], False)
     assert len(await inbox.pending("s1")) == 1
 
 
 async def test_dedupe_key_is_unique_across_sessions(inbox):
-    first = await inbox.put(user("hi", session_id="s1", dedupe_key="k"))
-    second = await inbox.put(user("hi", session_id="s2", dedupe_key="k"))
+    first, _ = await inbox.put(user("hi", session_id="s1", dedupe_key="k"))
+    second, _ = await inbox.put(user("hi", session_id="s2", dedupe_key="k"))
 
     assert first == second
     assert await inbox.pending("s2") == []
 
 
 async def test_dedupe_key_still_counts_after_done(inbox):
-    first = await inbox.put(user("hi", dedupe_key="k"))
+    first, _ = await inbox.put(user("hi", dedupe_key="k"))
     claim = await inbox.claim("s1")
     await inbox.mark_delivered(claim, claim.items)
     await inbox.complete(claim)
 
-    assert await inbox.put(user("hi", dedupe_key="k")) == first
+    assert await inbox.put(user("hi", dedupe_key="k")) == (first, False)
     assert not await inbox.has_work("s1")
 
 
 async def test_dedupe_key_is_free_again_after_cancel(inbox):
-    first = await inbox.put(user("hi", dedupe_key="k"))
+    first, _ = await inbox.put(user("hi", dedupe_key="k"))
     await inbox.cancel(first)
 
-    second = await inbox.put(user("hi", dedupe_key="k"))
+    second, stored = await inbox.put(user("hi", dedupe_key="k"))
 
+    assert stored
     assert second != first
 
 
 async def test_cancel_only_takes_back_pending_items(inbox):
-    pending_id = await inbox.put(user("a"))
-    assert await inbox.cancel(pending_id)
+    pending_id, _ = await inbox.put(user("a"))
+    cancelled = await inbox.cancel(pending_id)
+    assert cancelled.id == pending_id
+    assert cancelled.status == ItemStatus.CANCELLED
     assert await inbox.pending("s1") == []
 
-    claimed_id = await inbox.put(user("b"))
+    claimed_id, _ = await inbox.put(user("b"))
     await inbox.claim("s1")
-    assert not await inbox.cancel(claimed_id)
-    assert not await inbox.cancel("no-such-id")
+    assert await inbox.cancel(claimed_id) is None
+    assert await inbox.cancel("no-such-id") is None
 
 
 async def test_take_adds_due_items_of_the_kinds_asked_for(inbox):
@@ -195,7 +199,10 @@ async def test_items_survive_a_restart(tmp_path):
     reopened = LocalInbox(base_dir=tmp_path)
 
     assert [i.content for i in await reopened.pending("s1")] == ["queued"]
-    assert await reopened.put(user("again", dedupe_key="k")) == claim.items[0].id
+    assert await reopened.put(user("again", dedupe_key="k")) == (
+        claim.items[0].id,
+        False,
+    )
     assert reopened.sessions_with_work() == ["s1", "s3"]
     reopened.close()
 
@@ -273,7 +280,7 @@ def test_user_item_becomes_a_plain_user_message():
 
 @pytest.mark.parametrize(
     ("kind", "tag"),
-    [(InboxKind.WAKE, "reminder"), (InboxKind.NOTIFICATION, "notification")],
+    [(InboxKind.REMINDER, "reminder"), (InboxKind.NOTIFICATION, "notification")],
 )
 def test_other_items_reach_the_model_tagged(kind, tag):
     message = InboxItem(session_id="s1", kind=kind, content="CI passed").to_message()
@@ -284,7 +291,9 @@ def test_other_items_reach_the_model_tagged(kind, tag):
 
 def test_tagged_items_take_text_only():
     with pytest.raises(ValueError, match="text content"):
-        InboxItem(session_id="s1", kind=InboxKind.WAKE, content=[TextPart(text="hi")])
+        InboxItem(
+            session_id="s1", kind=InboxKind.REMINDER, content=[TextPart(text="hi")]
+        )
 
 
 def test_run_at_must_be_timezone_aware():

@@ -81,6 +81,7 @@ from minimal_agent.tools.builtin import ReadFile, Grep, RunShell
 | `minimal_agent.audit` | Session introspection — `session_runs`, `reconstruct_call`, `read_events`, … (see [Observability](#observability)) |
 | `minimal_agent.context_sources` | The `ContextSource` protocol, `Placement`, and the built-in sources |
 | `minimal_agent.agent` | `SessionConfigMismatchError`, `MessageStore`, `MessageQueue`, and the scope internals |
+| `minimal_agent.sessions` | `SessionClient`, `LocalInbox`, `LocalWorker`, `MemoryFeed` — hosting agents (see [Hosting agents](#hosting-agents)) |
 
 Both paths resolve to the same object — `from minimal_agent import LLM` and `from minimal_agent.llm import LLM` are interchangeable — so the deep form never breaks. The short form is just the one worth typing.
 
@@ -215,6 +216,66 @@ asyncio.run(main())
 ```
 
 A message that arrives during the final LLM call (the one with no tool calls), or when `max_turns` is reached, stays in the queue. Start a new run for it.
+
+## Hosting agents
+
+`agent.run()` is the right tool when your code drives one conversation itself. To host agents inside an app (a Slack bot, a web API, a batch job) use `SessionClient` instead. Your code sends messages and watches what happens; a worker runs the agents. Each session runs one turn at a time, a message sent while the agent works reaches it after its current tool calls, and queued messages and reminders survive a restart.
+
+```python
+# hello.py
+import asyncio
+from pathlib import Path
+
+from minimal_agent import LLM, Agent, Settings
+from minimal_agent.sessions import (
+    LocalInbox,
+    LocalWorker,
+    MemoryFeed,
+    SessionClient,
+    SessionEventType,
+)
+
+
+async def main() -> None:
+    settings = Settings()
+    llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
+    agents = {
+        "support": Agent(llm, tools=[], prompt="You answer support questions.", workspace_root=Path.cwd()),
+    }
+    inbox = LocalInbox()  # what's waiting for each session, saved in its folder
+    feed = MemoryFeed()  # what each agent does, for watchers in this process
+    client = SessionClient(agents, inbox, feed)
+    worker = LocalWorker(agents, inbox, feed)
+
+    async with worker:  # runs agents in the background until the block ends
+        session_id = await client.create("support")
+        await client.send(session_id, "How do I reset my password?")
+        async for event in client.watch(session_id):
+            if event.type == SessionEventType.DELTA:
+                print(event.data["text"], end="", flush=True)
+            if event.type == SessionEventType.RUN_ENDED:
+                print()
+                break
+
+
+asyncio.run(main())
+```
+
+| Method | Use it for |
+|---|---|
+| `create(agent_name)` | Start a session on a registered agent; returns its id |
+| `send(session_id, content)` | A message from a person. Mid-run, the agent sees it after its current tool calls |
+| `notify(session_id, text)` | Something that happened outside (CI, a payment). Tagged so the model knows no person wrote it; waits for the current run |
+| `remind(session_id, text, at=)` | Delivered at a set time (timezone-aware), tagged as a reminder |
+| `stop(session_id)` | End the current run once its running tool calls finish |
+| `cancel(item_id)` | Take back something queued before the agent sees it |
+| `pending(session_id)` | What's waiting, including reminders not yet due |
+| `transcript(session_id)` | The saved conversation |
+| `watch(session_id, after=)` | What the agent does, live. Replays from `after`, so a late start or a reconnect misses nothing |
+
+`send`, `notify` and `remind` take an optional `dedupe_key`: a repeat with the same key stores nothing and returns the first item's id, so retries are safe. Use the source's own id, such as a Slack message id or a webhook delivery id.
+
+`LocalInbox` serves one process and locks its sessions folder; a second process on the same folder fails at start. For a batch job, call `await worker.run_until_idle()` instead of `async with worker:` — it returns once nothing is due.
 
 ## Concepts
 

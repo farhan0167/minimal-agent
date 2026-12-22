@@ -8,7 +8,7 @@ from contextlib import aclosing
 from ..agent import Agent, Session
 from ..events import RunEndStatus
 from ..llm.types import Message, Role, StreamChunk, Usage
-from .feed import EventType, SessionFeed
+from .feed import SessionEventType, SessionFeed
 from .inbox import Inbox
 from .items import Claim, InboxKind, StoredItem
 from .owners import open_session
@@ -65,7 +65,7 @@ class Worker:
                     await self.inbox.mark_failed(claim, repr(e))
                     await self.feed.publish(
                         session_id,
-                        EventType.ITEM_FAILED,
+                        SessionEventType.ITEM_FAILED,
                         {"item_ids": [i.id for i in claim.items], "error": repr(e)},
                         run_id=claim.run_id,
                     )
@@ -99,7 +99,7 @@ class Worker:
 
         await self.feed.publish(
             session_id,
-            EventType.RUN_STARTED,
+            SessionEventType.RUN_STARTED,
             {"item_ids": [i.id for i in claim.items]},
             run_id=claim.run_id,
         )
@@ -133,20 +133,22 @@ class Worker:
         await self.publish_run_ended(claim, status, usage)
 
     async def publish_output(self, claim: Claim, output: Message | StreamChunk) -> None:
-        events: list[tuple[EventType, dict]] = []
+        events: list[tuple[SessionEventType, dict]] = []
         if isinstance(output, StreamChunk):
             if output.reasoning:
-                events.append((EventType.REASONING, {"text": output.reasoning}))
+                events.append((SessionEventType.REASONING, {"text": output.reasoning}))
             if output.text:
-                events.append((EventType.DELTA, {"text": output.text}))
+                events.append((SessionEventType.DELTA, {"text": output.text}))
             if output.tool_calls:
                 deltas = [d.model_dump(exclude_none=True) for d in output.tool_calls]
-                events.append((EventType.TOOL_CALL_DELTA, {"tool_calls": deltas}))
+                events.append(
+                    (SessionEventType.TOOL_CALL_DELTA, {"tool_calls": deltas})
+                )
         else:
             event_type = {
-                Role.ASSISTANT: EventType.ASSISTANT,
-                Role.TOOL: EventType.TOOL_RESULT,
-                Role.USER: EventType.USER_PARTS,
+                Role.ASSISTANT: SessionEventType.ASSISTANT,
+                Role.TOOL: SessionEventType.TOOL_RESULT,
+                Role.USER: SessionEventType.USER_PARTS,
             }[output.role]
             events.append((event_type, {"message": message_data(output)}))
         for event_type, data in events:
@@ -166,7 +168,7 @@ class Worker:
         if error is not None:
             data["error"] = error
         await self.feed.publish(
-            claim.session_id, EventType.RUN_ENDED, data, run_id=claim.run_id
+            claim.session_id, SessionEventType.RUN_ENDED, data, run_id=claim.run_id
         )
 
 
@@ -197,7 +199,7 @@ async def publish_delivered(
 ) -> None:
     await feed.publish(
         claim.session_id,
-        EventType.ITEM_DELIVERED,
+        SessionEventType.ITEM_DELIVERED,
         {"item_id": item.id, "kind": item.kind, "message": message_data(message)},
         run_id=claim.run_id,
     )

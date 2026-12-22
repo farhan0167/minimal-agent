@@ -27,8 +27,8 @@ class LocalWorker(Worker):
     run_until_idle() to run until nothing is due. Not both at once.
 
     On exit, running agents stop at their next step. Any still going after
-    shutdown_timeout seconds are cancelled. Sessions cut short get a WAKE
-    item asking the agent to carry on, which runs on the next start.
+    shutdown_timeout seconds are cancelled. Sessions cut short get a
+    reminder asking the agent to carry on, which runs on the next start.
     """
 
     def __init__(
@@ -115,5 +115,7 @@ class LocalWorker(Worker):
             await self._main
         for session_id in self.cut_short:
             await self.inbox.put(
-                InboxItem(session_id=session_id, kind=InboxKind.WAKE, content=CARRY_ON)
+                InboxItem(
+                    session_id=session_id, kind=InboxKind.REMINDER, content=CARRY_ON
+                )
             )

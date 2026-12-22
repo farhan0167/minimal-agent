@@ -12,6 +12,10 @@ class UnknownAgentError(LookupError):
     """The requested agent name is not in the registry."""
 
 
+class SessionNotFoundError(LookupError):
+    """No registered agent's sessions folder holds this session."""
+
+
 def resolve_agent(agents: dict[str, Agent], name: str | None) -> tuple[str, Agent]:
     """Return (name, agent). A None name is allowed only when exactly one
     agent is registered."""
@@ -51,14 +55,17 @@ async def create_session(
     return name, session
 
 
-async def open_session(
-    agents: dict[str, Agent], session_id: str
-) -> tuple[Agent, Session]:
-    """Load a session with the agent that owns it. Raises FileNotFoundError
-    if no agent's session folder holds it."""
+def find_owner(agents: dict[str, Agent], session_id: str) -> Agent:
     managers = {id(a.session_manager): a.session_manager for a in agents.values()}
     for manager in managers.values():
         if (manager.base_dir / session_id / OWNER_FILE).exists():
             _, agent = resolve_agent(agents, load_agent_name(manager, session_id))
-            return agent, await agent.load_session(session_id)
-    raise FileNotFoundError(f"No session {session_id!r} for the registered agents")
+            return agent
+    raise SessionNotFoundError(f"No session {session_id!r} for the registered agents")
+
+
+async def open_session(
+    agents: dict[str, Agent], session_id: str
+) -> tuple[Agent, Session]:
+    agent = find_owner(agents, session_id)
+    return agent, await agent.load_session(session_id)

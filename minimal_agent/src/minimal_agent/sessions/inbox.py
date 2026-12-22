@@ -43,14 +43,15 @@ class Inbox(Protocol):
 
     stops: StopRequests
 
-    async def put(self, item: InboxItem) -> str:
-        """Store the item and wake a worker. Returns the item's id. If an
+    async def put(self, item: InboxItem) -> tuple[str, bool]:
+        """Store the item and wake a worker. Returns (item id, True). If an
         item with the same dedupe_key exists (and wasn't cancelled), stores
-        nothing and returns that item's id."""
+        nothing and returns (that item's id, False)."""
         ...
 
-    async def cancel(self, item_id: str) -> bool:
-        """Cancel a pending item. False if it is no longer pending."""
+    async def cancel(self, item_id: str) -> StoredItem | None:
+        """Cancel a pending item and return it. None if no pending item has
+        this id."""
         ...
 
     async def pending(self, session_id: str) -> list[StoredItem]: ...

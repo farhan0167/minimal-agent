@@ -62,24 +62,24 @@ class LocalInbox:
     def close(self) -> None:
         self._lock_file.close()
 
-    async def put(self, item: InboxItem) -> str:
+    async def put(self, item: InboxItem) -> tuple[str, bool]:
         if item.dedupe_key and (existing := self._find_key(item.dedupe_key)):
-            return existing
+            return existing, False
         stored = StoredItem(**dict(item))
         self._items.setdefault(item.session_id, []).append(stored)
         self._save(item.session_id)
         self.ring()
-        return stored.id
+        return stored.id, True
 
-    async def cancel(self, item_id: str) -> bool:
+    async def cancel(self, item_id: str) -> StoredItem | None:
         for session_id, items in self._items.items():
             for item in items:
                 if item.id == item_id and item.status == ItemStatus.PENDING:
                     item.status = ItemStatus.CANCELLED
                     items.remove(item)
                     self._save(session_id)
-                    return True
-        return False
+                    return item
+        return None
 
     async def pending(self, session_id: str) -> list[StoredItem]:
         items = self._items.get(session_id, [])
