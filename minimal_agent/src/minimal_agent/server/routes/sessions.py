@@ -5,9 +5,10 @@ import shutil
 from fastapi import APIRouter, Depends, HTTPException
 
 from ...agent import Agent, Session, SessionManager, SessionMeta
+from ...sessions.owners import UnknownAgentError, load_agent_name
 from ..deps import get_agents, get_manager
 from ..schemas import CreateSessionRequest, SessionListResponse, SessionResponse
-from ..service import UnknownAgentError, create_session, load_agent_name
+from ..service import create_session
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 

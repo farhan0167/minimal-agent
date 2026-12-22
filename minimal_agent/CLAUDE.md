@@ -72,6 +72,12 @@ The rest of the codebase never imports `openai` directly. [src/minimal_agent/llm
 
 **Key types** in [src/minimal_agent/llm/types.py](src/minimal_agent/llm/types.py): `Message` (supports multimodal content and tool-result role), `ToolCall` (arguments stored as parsed dict), `LLMTool` (provider-neutral tool schema), `GenerateResponse`, `StreamChunk`.
 
+### Hosting sessions ([src/minimal_agent/sessions/](src/minimal_agent/sessions/))
+
+Runs agents for a host without the host calling `agent.run()` itself. Three parts: an **inbox** of work per session (`Inbox` protocol in `inbox.py`; items and their states in `items.py`), a **worker** that claims a session's due items, adds them to the transcript and runs the agent (`Worker` in `worker.py`), and a **feed** of what each agent does (`SessionFeed`, `EventType` in `feed.py`). Items move `pending → claimed → delivered → done` (or `cancelled` / `failed`); `delivered` means saved to the transcript, so a retry after a crash never adds an item twice. USER items that arrive mid-run reach the running agent through `InboxQueue`, the worker's `MessageQueue`. Agent errors end the run with status `error` and are not retried; errors around the agent (loading, the inbox) are retried by the subclass, then the items are marked `failed`.
+
+The local setup is `LocalInbox` (memory + `<session_dir>/inbox.json`, one process, enforced by a lock on the sessions folder), `LocalWorker` (one asyncio task per session is the session lock) and `MemoryFeed`. `owners.py` records which registered agent owns a session (`agent_type.json`) and loads it with that agent. The package must not import the server extra.
+
 ### Config ([src/minimal_agent/config.py](src/minimal_agent/config.py))
 
 `Settings` (pydantic-settings) reads from env vars / `.env`. Env vars are prefixed `LLM_BACKEND_*` for backend/API key/base URL, plus `LLM_MODEL` (default `gpt-4o-mini`) and `SESSIONS_DIR` (default `.minimal_agent/sessions`). Filter out `None` values before forwarding to `LLM()` — the SDK has its own defaults worth preserving.

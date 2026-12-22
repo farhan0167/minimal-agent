@@ -444,20 +444,13 @@ class Agent:
                     context.add(parts_msg)
                     yield parts_msg
 
-                # Every tool call has its result now, so this is the one
-                # safe point to stop or to let new messages in.
                 if stop is not None and stop.is_set():
                     status = RunEndStatus.STOPPED
                     return
-                # On the last turn no LLM call is left to answer them, so
-                # they stay in the queue and the host starts a new run.
                 is_last_turn = turn == self._max_turns - 1
                 if queue is not None and not is_last_turn:
                     waiting = await queue.drain()
                     if waiting:
-                        # Save them all and report back before yielding: a
-                        # consumer that closes the generator at a yield must
-                        # not leave saved messages unmarked.
                         for msg in waiting:
                             context.add(msg)
                         await queue.delivered(waiting)

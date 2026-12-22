@@ -1,6 +1,4 @@
-"""Agent.run(queue=..., stop=...) — messages that arrive mid-run, and
-ending a run early. Both are checked at one point: after a tool batch,
-once every tool call has its result."""
+"""Agent.run(queue=..., stop=...)."""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -22,8 +20,6 @@ from minimal_agent.tools.context import ToolContext
 
 
 class ListQueue:
-    """A MessageQueue backed by a list: what a simple host would write."""
-
     def __init__(self, messages: list[Message] | None = None) -> None:
         self.waiting: list[Message] = list(messages or [])
         self.drain_calls = 0
@@ -51,9 +47,6 @@ class _EchoTool(BaseTool[_EmptyInput, str]):
 
 
 class _StopTool(BaseTool[_EmptyInput, str]):
-    """Sets the run's stop event while it runs, like a Stop button
-    pressed during a long shell command."""
-
     name = "press_stop"
     input_schema = _EmptyInput
 
@@ -74,7 +67,6 @@ class _RecorderSink:
 
 
 def _calls(*names: str) -> GenerateResponse:
-    """An assistant reply that calls each named tool once."""
     return GenerateResponse(
         text="working",
         tool_calls=[
@@ -117,9 +109,6 @@ def _user_texts(messages: list[Message]) -> list[str]:
     return [m.content for m in messages if m.role == Role.USER]
 
 
-# ---- queue -----------------------------------------------------------------
-
-
 def test_list_queue_satisfies_the_protocol():
     assert isinstance(ListQueue(), MessageQueue)
 
@@ -133,7 +122,6 @@ async def test_waiting_message_joins_after_the_tool_batch():
 
     yielded = [m async for m in agent.run(context, queue=queue)]
 
-    # assistant, tool result, the injected message, final answer
     assert [m.role for m in yielded] == [
         Role.ASSISTANT,
         Role.TOOL,
@@ -141,9 +129,7 @@ async def test_waiting_message_joins_after_the_tool_batch():
         Role.ASSISTANT,
     ]
     assert yielded[2] is correction
-    # Saved to the conversation right after the tool result...
     assert context.store.messages[-2] is correction
-    # ...so the second LLM call sees it.
     assert _user_texts(_sent_to_llm(llm, 1))[-1] == "use staging"
     assert queue.delivered_batches == [[correction]]
 
@@ -161,8 +147,6 @@ async def test_empty_queue_is_never_told_delivered():
 
 
 async def test_queue_is_not_checked_after_the_final_answer():
-    # No tool calls means no batch, so no safe point: the message is
-    # left for the host's next run.
     llm = _llm([_answer("all done")])
     agent = Agent(llm=llm, tools=[])
     context, _ = _context()
@@ -184,17 +168,15 @@ async def test_queue_is_not_checked_on_the_last_turn():
     yielded = []
     async for message in agent.run(context, queue=queue):
         yielded.append(message)
-        if len(yielded) == 3:  # second assistant message: turn 2 has begun
+        if len(yielded) == 3:
             queue.waiting.append(Message(role=Role.USER, content="too late"))
 
-    assert queue.drain_calls == 1  # after turn 1 only
+    assert queue.drain_calls == 1
     assert [m.content for m in queue.waiting] == ["too late"]
     assert _run_end(recorder).status is RunEndStatus.MAX_TURNS
 
 
 async def test_delivered_runs_before_the_messages_are_yielded():
-    # A consumer that disconnects on the injected message must not leave
-    # it saved but unmarked: a retry would add it twice.
     llm = _llm([_calls("echo"), _answer("never reached")])
     agent = Agent(llm=llm, tools=[_EchoTool()])
     context, _ = _context()
@@ -258,9 +240,6 @@ async def test_streaming_run_takes_waiting_messages_too():
     assert len(queue.delivered_batches) == 1
 
 
-# ---- stop ------------------------------------------------------------------
-
-
 async def test_stop_ends_the_run_after_the_batch_finishes():
     stop = asyncio.Event()
     llm = _llm([_calls("press_stop", "echo"), _answer("never reached")])
@@ -269,8 +248,6 @@ async def test_stop_ends_the_run_after_the_batch_finishes():
 
     yielded = [m async for m in agent.run(context, stop=stop)]
 
-    # The tool that pressed stop and the one after it both finished, so
-    # every tool call has its result.
     assert [m.role for m in yielded] == [Role.ASSISTANT, Role.TOOL, Role.TOOL]
     assert llm.generate.call_count == 1
     end = _run_end(recorder)
@@ -279,8 +256,6 @@ async def test_stop_ends_the_run_after_the_batch_finishes():
 
 
 async def test_stop_set_before_the_run_still_answers_once():
-    # The check sits after a tool batch, so a run that needs no tools
-    # completes normally. Hosts check stop before starting a run.
     stop = asyncio.Event()
     stop.set()
     llm = _llm([_answer("hello")])
@@ -303,7 +278,6 @@ async def test_stop_wins_over_the_queue():
     [m async for m in agent.run(context, queue=queue, stop=stop)]
 
     assert _run_end(recorder).status is RunEndStatus.STOPPED
-    # Left for the host to handle, not swallowed by the stopped run.
     assert queue.drain_calls == 0
     assert queue.waiting == [waiting]
 

@@ -1,0 +1,292 @@
+import asyncio
+import time
+from datetime import timedelta
+
+import pytest
+
+from minimal_agent.llm.types import ImagePart, ImageUrl, Role, TextPart
+from minimal_agent.sessions import (
+    FolderInUseError,
+    InboxItem,
+    InboxKind,
+    ItemStatus,
+    LocalInbox,
+)
+from minimal_agent.sessions.items import utc_now
+
+
+@pytest.fixture
+def inbox(tmp_path):
+    inbox = LocalInbox(base_dir=tmp_path)
+    yield inbox
+    inbox.close()
+
+
+def user(text: str, session_id: str = "s1", **kwargs) -> InboxItem:
+    return InboxItem(session_id=session_id, kind=InboxKind.USER, content=text, **kwargs)
+
+
+async def test_put_then_claim_returns_the_item(inbox):
+    item_id = await inbox.put(user("hi"))
+
+    claim = await inbox.claim("s1")
+
+    assert [i.id for i in claim.items] == [item_id]
+    assert claim.items[0].status == ItemStatus.CLAIMED
+    assert claim.items[0].claim_id == claim.id
+
+
+async def test_claim_with_nothing_due_returns_none(inbox):
+    assert await inbox.claim("s1") is None
+    assert not await inbox.has_work("s1")
+
+
+async def test_future_item_waits_until_due(inbox):
+    await inbox.put(user("later", run_at=utc_now() + timedelta(hours=1)))
+
+    assert not await inbox.has_work("s1")
+    assert inbox.sessions_with_work() == []
+    assert [i.content for i in await inbox.pending("s1")] == ["later"]
+
+
+async def test_past_run_at_is_due(inbox):
+    await inbox.put(user("now", run_at=utc_now() - timedelta(seconds=1)))
+
+    assert await inbox.has_work("s1")
+
+
+async def test_items_are_claimed_in_due_order(inbox):
+    now = utc_now()
+    await inbox.put(user("second", run_at=now - timedelta(seconds=1)))
+    await inbox.put(user("first", run_at=now - timedelta(seconds=2)))
+    await inbox.put(user("third"))
+
+    claim = await inbox.claim("s1")
+
+    assert [i.content for i in claim.items] == ["first", "second", "third"]
+
+
+async def test_same_dedupe_key_is_stored_once(inbox):
+    first = await inbox.put(user("hi", dedupe_key="slack:1"))
+    second = await inbox.put(user("hi again", dedupe_key="slack:1"))
+
+    assert first == second
+    assert len(await inbox.pending("s1")) == 1
+
+
+async def test_dedupe_key_is_unique_across_sessions(inbox):
+    first = await inbox.put(user("hi", session_id="s1", dedupe_key="k"))
+    second = await inbox.put(user("hi", session_id="s2", dedupe_key="k"))
+
+    assert first == second
+    assert await inbox.pending("s2") == []
+
+
+async def test_dedupe_key_still_counts_after_done(inbox):
+    first = await inbox.put(user("hi", dedupe_key="k"))
+    claim = await inbox.claim("s1")
+    await inbox.mark_delivered(claim, claim.items)
+    await inbox.complete(claim)
+
+    assert await inbox.put(user("hi", dedupe_key="k")) == first
+    assert not await inbox.has_work("s1")
+
+
+async def test_dedupe_key_is_free_again_after_cancel(inbox):
+    first = await inbox.put(user("hi", dedupe_key="k"))
+    await inbox.cancel(first)
+
+    second = await inbox.put(user("hi", dedupe_key="k"))
+
+    assert second != first
+
+
+async def test_cancel_only_takes_back_pending_items(inbox):
+    pending_id = await inbox.put(user("a"))
+    assert await inbox.cancel(pending_id)
+    assert await inbox.pending("s1") == []
+
+    claimed_id = await inbox.put(user("b"))
+    await inbox.claim("s1")
+    assert not await inbox.cancel(claimed_id)
+    assert not await inbox.cancel("no-such-id")
+
+
+async def test_take_adds_due_items_of_the_kinds_asked_for(inbox):
+    await inbox.put(user("first"))
+    claim = await inbox.claim("s1")
+    await inbox.put(user("mid-run"))
+    await inbox.put(
+        InboxItem(session_id="s1", kind=InboxKind.NOTIFICATION, content="CI passed")
+    )
+    await inbox.put(user("later", run_at=utc_now() + timedelta(hours=1)))
+
+    taken = await inbox.take(claim, {InboxKind.USER})
+
+    assert [i.content for i in taken] == ["mid-run"]
+    assert [i.content for i in claim.items] == ["first", "mid-run"]
+    assert taken[0].claim_id == claim.id
+
+
+async def test_complete_finishes_delivered_and_returns_the_rest(inbox):
+    await inbox.put(user("delivered"))
+    await inbox.put(user("never delivered"))
+    claim = await inbox.claim("s1")
+    await inbox.mark_delivered(claim, claim.items[:1])
+
+    await inbox.complete(claim)
+
+    pending = await inbox.pending("s1")
+    assert [i.content for i in pending] == ["never delivered"]
+    assert pending[0].claim_id is None
+
+
+async def test_mark_failed_fails_undelivered_items(inbox):
+    await inbox.put(user("delivered"))
+    await inbox.put(user("stuck"))
+    claim = await inbox.claim("s1")
+    await inbox.mark_delivered(claim, claim.items[:1])
+
+    await inbox.mark_failed(claim, "disk full")
+
+    assert claim.items[0].status == ItemStatus.DONE
+    assert claim.items[1].status == ItemStatus.FAILED
+    assert claim.items[1].error == "disk full"
+    assert not await inbox.has_work("s1")
+
+
+async def test_leftovers_count_as_work_and_are_claimed_again(inbox):
+    await inbox.put(user("a"))
+    await inbox.put(user("b"))
+    first = await inbox.claim("s1")
+    await inbox.mark_delivered(first, first.items[:1])
+
+    assert await inbox.has_work("s1")
+    second = await inbox.claim("s1")
+
+    assert [i.content for i in second.items] == ["a", "b"]
+    assert [i.content for i in second.undelivered()] == ["b"]
+    assert second.id != first.id
+
+
+async def test_sessions_with_work_lists_oldest_first(inbox):
+    await inbox.put(user("x", session_id="newer", run_at=utc_now()))
+    await inbox.put(
+        user("y", session_id="older", run_at=utc_now() - timedelta(minutes=1))
+    )
+    await inbox.put(
+        user("z", session_id="asleep", run_at=utc_now() + timedelta(hours=1))
+    )
+
+    assert inbox.sessions_with_work() == ["older", "newer"]
+
+
+async def test_items_survive_a_restart(tmp_path):
+    inbox = LocalInbox(base_dir=tmp_path)
+    await inbox.put(user("queued"))
+    await inbox.put(user("done", dedupe_key="k", session_id="s2"))
+    claim = await inbox.claim("s2")
+    await inbox.mark_delivered(claim, claim.items)
+    await inbox.complete(claim)
+    await inbox.put(user("leftover", session_id="s3"))
+    await inbox.claim("s3")
+    inbox.close()
+
+    reopened = LocalInbox(base_dir=tmp_path)
+
+    assert [i.content for i in await reopened.pending("s1")] == ["queued"]
+    assert await reopened.put(user("again", dedupe_key="k")) == claim.items[0].id
+    assert reopened.sessions_with_work() == ["s1", "s3"]
+    reopened.close()
+
+
+async def test_finished_items_leave_the_file(inbox, tmp_path):
+    await inbox.put(user("hi"))
+    claim = await inbox.claim("s1")
+    await inbox.mark_delivered(claim, claim.items)
+    await inbox.complete(claim)
+
+    assert '"items":[]' in (tmp_path / "s1" / "inbox.json").read_text()
+
+
+async def test_multimodal_content_survives_a_restart(tmp_path):
+    parts = [
+        TextPart(text="look"),
+        ImagePart(image_url=ImageUrl(url="data:image/png;base64,AAAA")),
+    ]
+    inbox = LocalInbox(base_dir=tmp_path)
+    await inbox.put(InboxItem(session_id="s1", kind=InboxKind.USER, content=parts))
+    inbox.close()
+
+    reopened = LocalInbox(base_dir=tmp_path)
+    [item] = await reopened.pending("s1")
+    reopened.close()
+
+    assert item.content == parts
+
+
+def test_second_inbox_on_the_same_folder_fails(inbox, tmp_path):
+    with pytest.raises(FolderInUseError):
+        LocalInbox(base_dir=tmp_path)
+
+
+def test_folder_is_free_after_close(tmp_path):
+    LocalInbox(base_dir=tmp_path).close()
+    LocalInbox(base_dir=tmp_path).close()
+
+
+async def test_wait_returns_on_ring(inbox):
+    async def ring_soon():
+        await asyncio.sleep(0.01)
+        inbox.ring()
+
+    asyncio.create_task(ring_soon())
+    await asyncio.wait_for(inbox.wait(), timeout=1)
+
+
+async def test_wait_returns_when_a_delayed_item_is_due(inbox):
+    await inbox.put(user("soon", run_at=utc_now() + timedelta(seconds=0.05)))
+    await inbox.wait()
+
+    started = time.monotonic()
+    await asyncio.wait_for(inbox.wait(), timeout=1)
+
+    assert time.monotonic() - started >= 0.03
+    assert await inbox.has_work("s1")
+
+
+async def test_request_stop_sets_the_running_session_event(inbox):
+    await inbox.request_stop("s1")
+
+    with inbox.stops.watch("s1") as stop:
+        assert not stop.is_set()
+        await inbox.request_stop("s1")
+        assert stop.is_set()
+
+
+def test_user_item_becomes_a_plain_user_message():
+    message = user("hi").to_message()
+
+    assert message.role == Role.USER
+    assert message.content == "hi"
+
+
+@pytest.mark.parametrize(
+    ("kind", "tag"),
+    [(InboxKind.WAKE, "reminder"), (InboxKind.NOTIFICATION, "notification")],
+)
+def test_other_items_reach_the_model_tagged(kind, tag):
+    message = InboxItem(session_id="s1", kind=kind, content="CI passed").to_message()
+
+    assert message.role == Role.USER
+    assert message.content == f"<{tag}>\nCI passed\n</{tag}>"
+
+
+def test_tagged_items_take_text_only():
+    with pytest.raises(ValueError, match="text content"):
+        InboxItem(session_id="s1", kind=InboxKind.WAKE, content=[TextPart(text="hi")])
+
+
+def test_run_at_must_be_timezone_aware():
+    with pytest.raises(ValueError, match="timezone-aware"):
+        user("hi", run_at=utc_now().replace(tzinfo=None))

@@ -25,9 +25,10 @@ from ...llm.types import (
     StreamChunk,
     TextPart,
 )
+from ...sessions.owners import UnknownAgentError
 from ..deps import get_agents, get_manager
 from ..schemas import AttachmentContent, ChatRequest
-from ..service import UnknownAgentError, resume_session
+from ..service import resume_session
 
 # PDF attachments need pdf2image (and system poppler underneath) — too
 # heavy to require of every server user, so support is feature-detected.

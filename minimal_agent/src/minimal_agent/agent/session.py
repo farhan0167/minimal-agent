@@ -27,7 +27,7 @@ from .sinks import BlobStore
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_BASE_DIR = Path(".minimal_agent/sessions")
+DEFAULT_SESSIONS_DIR = Path(".minimal_agent/sessions")
 
 
 def _qualname(cls: type) -> str:
@@ -179,7 +179,7 @@ class SessionManager:
     def __init__(
         self,
         *,
-        base_dir: Path = _DEFAULT_BASE_DIR,
+        base_dir: Path = DEFAULT_SESSIONS_DIR,
         extra_sinks: list[Sink] | None = None,
     ) -> None:
         self._base_dir = base_dir
