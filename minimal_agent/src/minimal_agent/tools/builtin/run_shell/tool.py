@@ -14,18 +14,25 @@ DEFAULT_TIMEOUT_MS = 120_000  # 2 minutes
 
 
 class RunShell(BaseTool[RunShellInput, ShellResult]):
+    """Runs commands in a persistent shell, one per session (by
+    ctx.session.id), so a cd or export in one session is never seen in
+    another. A shell that has died is replaced on the session's next call.
+    Shells live until the process exits."""
+
     name = "run_shell"
     input_schema = RunShellInput
     is_read_only = False
 
     def __init__(self, workspace_root: Path) -> None:
         self.workspace_root = workspace_root.resolve()
-        self._shell: PersistentShell | None = None
+        self._shells: dict[str | None, PersistentShell] = {}
 
-    def _get_shell(self) -> PersistentShell:
-        if self._shell is None or not self._shell.is_alive:
-            self._shell = PersistentShell(cwd=self.workspace_root)
-        return self._shell
+    def _get_shell(self, session_id: str | None) -> PersistentShell:
+        shell = self._shells.get(session_id)
+        if shell is None or not shell.is_alive:
+            shell = PersistentShell(cwd=self.workspace_root)
+            self._shells[session_id] = shell
+        return shell
 
     async def validate(self, args: RunShellInput, ctx: ToolContext) -> ValidationResult:
         if not args.command.strip():
@@ -34,7 +41,7 @@ class RunShell(BaseTool[RunShellInput, ShellResult]):
         return validate_command(args.command, self.workspace_root)
 
     async def invoke(self, args: RunShellInput, ctx: ToolContext) -> ShellResult:
-        shell = self._get_shell()
+        shell = self._get_shell(ctx.session.id)
         timeout = args.timeout or DEFAULT_TIMEOUT_MS
 
         result = await shell.execute(args.command, timeout_ms=timeout)
