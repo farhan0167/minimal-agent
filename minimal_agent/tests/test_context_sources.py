@@ -6,12 +6,14 @@ from pathlib import Path
 
 import pytest
 
+from minimal_agent.agent import NullScope, SessionView, Wakeup
 from minimal_agent.context_sources import (
     AgentsMdSource,
     DirectoryTreeSource,
     GitStatusSource,
     Placement,
     SkillsContextSource,
+    WakeupSource,
     WorkspaceSource,
     build_context_blocks,
     source_placement,
@@ -318,6 +320,44 @@ class TestWorkspaceSource:
 
 
 # ---- build_context_blocks (relocated from the deleted builder) ---------------
+
+
+class _BookedWakeup:
+    def __init__(self, booked: Wakeup) -> None:
+        self.booked = booked
+
+    async def pending(self) -> Wakeup:
+        return self.booked
+
+
+class TestWakeupSource:
+    async def test_gives_the_time_now_in_utc(self):
+        before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+
+        result = await WakeupSource().gather(bare_view())
+
+        stamp = result.removeprefix("Now: ").removesuffix(" UTC.")
+        now = datetime.datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(
+            tzinfo=datetime.timezone.utc
+        )
+        assert before <= now <= before + datetime.timedelta(seconds=1)
+
+    async def test_mentions_the_booked_wakeup(self):
+        at = datetime.datetime(2027, 6, 1, 9, 0, tzinfo=datetime.timezone.utc)
+        view = SessionView(
+            scope=NullScope(),
+            wakeup=_BookedWakeup(Wakeup(at=at, note="check deploy #42", item_id="i")),
+        )
+
+        result = await WakeupSource().gather(view)
+
+        assert result.splitlines()[1] == (
+            "You have a wake-up booked for 2027-06-01 09:00:00 UTC: "
+            '"check deploy #42". Call cancel_sleep if you no longer need it.'
+        )
+
+    def test_gathered_once_per_run(self):
+        assert source_placement(WakeupSource()) is Placement.RUN
 
 
 class _FakeSource:

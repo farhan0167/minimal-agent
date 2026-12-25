@@ -15,12 +15,18 @@ from dotenv import load_dotenv
 
 from minimal_agent import LLM, Agent, App
 from minimal_agent.tools.builtin import (
+    AskUser,
+    CancelSleep,
     EditFile,
     Glob,
     Grep,
+    JobOutput,
     ReadFile,
     RunShell,
+    Sleep,
     SpawnAgents,
+    StartJob,
+    StopJob,
     WebExtract,
     WebSearch,
     WriteFile,
@@ -45,10 +51,16 @@ tools = [
     EditFile(workspace_root=workspace, read_timestamps=read_timestamps),
     WriteFile(workspace_root=workspace, read_timestamps=read_timestamps),
     RunShell(workspace_root=workspace),
+    StartJob(workspace_root=workspace),
+    JobOutput(),
+    StopJob(),
     Grep(workspace_root=workspace),
     Glob(workspace_root=workspace),
     WebSearch(),
     WebExtract(),
+    Sleep(),
+    CancelSleep(),
+    AskUser(),
 ]
 
 # The spawn_agents tool fans work out to concurrent sub-agents, each with the

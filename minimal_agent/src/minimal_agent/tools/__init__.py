@@ -5,16 +5,9 @@ subclass. Concrete tools live under `tools.builtin.<tool_name>`.
 """
 
 from .base import BaseTool, InputModel, Out
-from .context import ToolContext
-from .dispatcher import dispatch
-from .results import (
-    PermissionAllow,
-    PermissionDeny,
-    PermissionResult,
-    ValidationErr,
-    ValidationOk,
-    ValidationResult,
-)
+from .context import Permission, PermissionCallback, PermissionRequest, ToolContext
+from .dispatcher import PENDING_APPROVAL, dispatch
+from .results import ValidationErr, ValidationOk, ValidationResult
 
 __all__ = [
     "BaseTool",
@@ -24,8 +17,9 @@ __all__ = [
     "ValidationOk",
     "ValidationErr",
     "ValidationResult",
-    "PermissionAllow",
-    "PermissionDeny",
-    "PermissionResult",
+    "PENDING_APPROVAL",
+    "Permission",
+    "PermissionCallback",
+    "PermissionRequest",
     "dispatch",
 ]

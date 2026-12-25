@@ -20,7 +20,12 @@ from pydantic import ValidationError
 from ..events import ToolEnd, ToolStart, ToolStatus
 from ..llm.types import ContentPart, Message, Role, ToolCall
 from .base import BaseTool
-from .context import ToolContext
+from .context import Permission, PermissionRequest, ToolContext
+
+PENDING_APPROVAL = (
+    "Not run yet: waiting for the user to approve. If they do, you'll get "
+    "the result as a message. Don't retry it."
+)
 
 
 async def dispatch(
@@ -106,11 +111,12 @@ async def _dispatch_inner(
             [],
         )
 
-    # 3. Permission check.
+    # 3. Permission check. PENDING pauses the run; the host runs the call
+    # later if the user allows it.
     if tool.needs_permission(args) and ctx.permission_callback is not None:
-        description = tool.permission_description(args)
+        request = PermissionRequest(tool_call, tool.permission_description(args))
         try:
-            allowed = await ctx.permission_callback(tool_call.name, description)
+            permission = await ctx.permission_callback(request)
         except Exception as e:
             return (
                 ToolStatus.PERMISSION_ERROR,
@@ -121,7 +127,16 @@ async def _dispatch_inner(
                 ),
                 [],
             )
-        if not allowed:
+        if permission == Permission.PENDING:
+            ctx.suspend.set()
+            return (
+                ToolStatus.PENDING,
+                Message(
+                    role=Role.TOOL, tool_call_id=tool_call.id, content=PENDING_APPROVAL
+                ),
+                [],
+            )
+        if permission != Permission.ALLOW:
             return (
                 ToolStatus.DENIED,
                 Message(

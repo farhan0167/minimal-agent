@@ -3,9 +3,9 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from ...agent import Agent
+from ...sessions.owners import UnknownAgentError, resolve_agent
 from ..deps import get_agents
 from ..schemas import ToolInfo, ToolListResponse
-from ..service import UnknownAgentError, resolve_agent
 
 router = APIRouter(tags=["tools"])
 

@@ -1,9 +1,9 @@
 # minimal-agent web
 
 React + TypeScript chat frontend for [minimal-agent](../README.md). Built on
-[`@assistant-ui/react`](https://www.assistant-ui.com/) with a custom
-`LocalRuntime` adapter that streams agent responses over SSE from the FastAPI
-backend.
+[`@assistant-ui/react`](https://www.assistant-ui.com/) with an
+`ExternalStoreRuntime`: the page holds the thread and follows each session's
+event stream (SSE) from the FastAPI backend.
 
 ## Quick start
 
@@ -28,9 +28,11 @@ npm run preview    # serve the production build locally
 
 | Path | What lives there |
 |---|---|
-| `src/api/` | HTTP + SSE client functions (`sendMessage` is an async generator over SSE events) |
-| `src/lib/sse.ts` | Parses raw SSE streams into typed events: `delta`, `reasoning`, `assistant`, `tool_result`, `error`, `done` |
-| `src/hooks/use-chat-runtime.ts` | The integration layer: converts server history to assistant-ui messages and adapts the SSE stream to `useLocalRuntime` |
+| `src/api/` | HTTP + SSE client functions (`watchSession` is an async generator over a session's events) |
+| `src/lib/sse.ts` | Parses the event stream into `SessionEvent`s |
+| `src/lib/chat-state.ts` | The reducer: a loaded snapshot plus the events after it → transcript, queue, running, draft |
+| `src/lib/thread.ts` | Chat state → assistant-ui messages (one assistant message per agent turn) |
+| `src/hooks/use-chat-runtime.ts` | The integration layer: follows the session and wires `useExternalStoreRuntime` (send, queue, stop) |
 | `src/components/chat/` | Thread, message, reasoning, and markdown/Shiki components |
 | `src/components/markdown/` | Rich renderers for specific code fences — see below |
 | `src/components/tools/` | **Tool call rendering** — see below |

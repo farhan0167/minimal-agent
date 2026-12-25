@@ -24,10 +24,11 @@ from .context import Context
 from .message_store import MessageStore
 from .scope import RecordedScope
 from .sinks import BlobStore
+from .wakeup import WakeupFacet
 
 logger = logging.getLogger(__name__)
 
-_DEFAULT_BASE_DIR = Path(".minimal_agent/sessions")
+DEFAULT_SESSIONS_DIR = Path(".minimal_agent/sessions")
 
 
 def _qualname(cls: type) -> str:
@@ -179,7 +180,7 @@ class SessionManager:
     def __init__(
         self,
         *,
-        base_dir: Path = _DEFAULT_BASE_DIR,
+        base_dir: Path = DEFAULT_SESSIONS_DIR,
         extra_sinks: list[Sink] | None = None,
     ) -> None:
         self._base_dir = base_dir
@@ -249,6 +250,7 @@ class SessionManager:
         behavior_prompt: str | None = None,
         context_sources: list[ContextSource] | None = None,
         context_cls: type[Context] = Context,
+        wakeup: WakeupFacet | None = None,
     ) -> Session:
         """Resume an existing session from disk.
 
@@ -264,6 +266,8 @@ class SessionManager:
         (SESSION sources re-gather at the resumed context's first
         assemble()), so sessions predating workspace_root persistence
         degrade to no gathering.
+
+        wakeup becomes the view's wakeup facet; see SessionView.wakeup.
         """
         session_dir = self._base_dir / session_id
         meta = self.read_meta(session_id)
@@ -291,6 +295,7 @@ class SessionManager:
             context_sources=context_sources,
             workspace_root=(Path(meta.workspace_root) if meta.workspace_root else None),
             context_cls=context_cls,
+            wakeup=wakeup,
         )
         scope.events.emit(
             SessionLoaded(
@@ -322,8 +327,9 @@ class SessionManager:
         inspection never writes to the session's artifacts. Returns the
         messages as recorded (the store, not any projection): a Context that
         elides history shapes what the *model* sees, never what a reader of
-        the conversation sees. Raises FileNotFoundError if the session
-        doesn't exist.
+        the conversation sees. Nothing is healed: a run may be going, so a
+        trailing user message is an answer still being written. Raises
+        FileNotFoundError if the session doesn't exist.
         """
         session_dir = self._base_dir / session_id
         if not (session_dir / "session.json").exists():

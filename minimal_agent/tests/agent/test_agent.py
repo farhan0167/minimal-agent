@@ -11,6 +11,7 @@ from minimal_agent.context_sources import (
     DirectoryTreeSource,
     GitStatusSource,
     Placement,
+    WakeupSource,
     WorkspaceSource,
     source_placement,
 )
@@ -31,6 +32,7 @@ from minimal_agent.llm.types import (
     Usage,
 )
 from minimal_agent.tools.base import BaseTool
+from minimal_agent.tools.builtin import Sleep
 from minimal_agent.tools.context import ToolContext
 
 
@@ -1147,3 +1149,12 @@ async def test_projection_shapes_what_the_llm_sees_without_touching_the_store():
         "m3",
         "m4",
     ]
+
+
+def test_an_agent_with_the_sleep_tool_gets_the_wakeup_source():
+    llm = _make_llm()
+    with_sleep = Agent(llm=llm, tools=[Sleep()], prompt="p", context_sources=[])
+    without = Agent(llm=llm, tools=[], prompt="p", context_sources=[])
+
+    assert any(isinstance(s, WakeupSource) for s in with_sleep.context_sources)
+    assert not any(isinstance(s, WakeupSource) for s in without.context_sources)

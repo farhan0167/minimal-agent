@@ -7,11 +7,14 @@ still resolve.
 """
 
 import importlib
+import subprocess
+import sys
 
 import pytest
 
 import minimal_agent
 import minimal_agent.audit as audit_mod
+import minimal_agent.sessions as sessions_mod
 import minimal_agent.tools.builtin as builtin_mod
 
 
@@ -97,6 +100,20 @@ class TestAudit:
         # "accidental half" this spec closed. audit.__all__ is now the
         # declared surface, so they must be in it.
         assert name in audit_mod.__all__
+
+
+class TestSessions:
+    def test_every_exported_name_resolves(self):
+        for name in _exports(sessions_mod):
+            assert getattr(sessions_mod, name, None) is not None, name
+
+    def test_importing_needs_no_server_extra(self):
+        code = (
+            "import sys, minimal_agent.sessions; "
+            "assert 'fastapi' not in sys.modules; "
+            "assert 'minimal_agent.server' not in sys.modules"
+        )
+        subprocess.run([sys.executable, "-c", code], check=True)
 
 
 class TestSymbolIdentityAcrossPaths:

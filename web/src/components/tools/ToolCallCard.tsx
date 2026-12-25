@@ -6,6 +6,7 @@ import { Text } from "../ui/Text";
 import { Disclosure } from "../ui/Disclosure";
 import { Spinner } from "../ui/Spinner";
 import { StatusDot } from "../ui/StatusDot";
+import { ApprovalBar } from "./ApprovalBar";
 
 export type ToolStatus = "running" | "complete" | "error" | "interrupted";
 
@@ -20,7 +21,8 @@ interface ToolCallCardProps {
 
 /**
  * Shared collapsible shell for tool-call cards: header with tool name,
- * per-tool subtitle and status badge; body revealed on click.
+ * per-tool subtitle and status badge; body revealed on click. A call that
+ * needed the user's permission also gets the always-visible ApprovalBar.
  *
  * Per-tool renderers compose this with their own body; ToolCallRenderer
  * is the generic fallback.
@@ -65,6 +67,7 @@ export function ToolCallCard({
       >
         <div className="px-4 py-3 space-y-3">{children}</div>
       </Disclosure>
+      <ApprovalBar />
     </Surface>
   );
 }

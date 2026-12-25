@@ -3,7 +3,11 @@ import type {
   Session,
   SessionListResponse,
 } from "../types/session";
-import { apiFetch } from "./client";
+import { stopSession } from "./chat";
+import { ApiError, apiFetch } from "./client";
+
+const DELETE_RETRY_MS = 500;
+const DELETE_TIMEOUT_MS = 60_000;
 
 export async function createSession(
   req: CreateSessionRequest,
@@ -27,6 +31,25 @@ export async function getSession(sessionId: string): Promise<Session> {
   return res.json();
 }
 
+/**
+ * Delete a session. The server refuses (409) while its agent is running, so
+ * this stops the agent and retries until the run has ended.
+ */
 export async function deleteSession(sessionId: string): Promise<void> {
-  await apiFetch(`/sessions/${sessionId}`, { method: "DELETE" });
+  const deadline = Date.now() + DELETE_TIMEOUT_MS;
+  let stopped = false;
+  while (true) {
+    try {
+      await apiFetch(`/sessions/${sessionId}`, { method: "DELETE" });
+      return;
+    } catch (err) {
+      const running = err instanceof ApiError && err.status === 409;
+      if (!running || Date.now() > deadline) throw err;
+    }
+    if (!stopped) {
+      await stopSession(sessionId);
+      stopped = true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, DELETE_RETRY_MS));
+  }
 }

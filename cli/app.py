@@ -5,6 +5,7 @@ from pathlib import Path
 from minimal_agent import LLM, Agent, Session, SessionManager, settings
 from minimal_agent.agent import SessionConfigMismatchError
 from minimal_agent.tools.builtin import (
+    AskUser,
     EditFile,
     Glob,
     Grep,
@@ -62,7 +63,7 @@ def _build_agent(workspace: Path) -> Agent:
 
     return Agent(
         llm=llm,
-        tools=[*builtin_tools, spawn_agents],
+        tools=[*builtin_tools, spawn_agents, AskUser()],
         workspace_root=workspace,
         session_manager=SessionManager(base_dir=Path(settings.SESSIONS_DIR)),
     )

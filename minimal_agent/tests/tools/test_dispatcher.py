@@ -15,7 +15,10 @@ from minimal_agent.agent.view import SessionView
 from minimal_agent.events import EventEmitter, ToolEnd, ToolStart, ToolStatus
 from minimal_agent.llm.types import Role, ToolCall
 from minimal_agent.tools import (
+    PENDING_APPROVAL,
     BaseTool,
+    Permission,
+    PermissionRequest,
     ToolContext,
     ValidationErr,
     ValidationOk,
@@ -163,10 +166,10 @@ class PermissionTool(BaseTool[EchoInput, str]):
 
 
 async def test_permission_denied_blocks_invoke():
-    """When the callback returns False, the tool is not executed."""
+    """When the callback denies, the tool is not executed."""
 
-    async def deny(_name: str, _desc: str) -> bool:
-        return False
+    async def deny(_request: PermissionRequest) -> Permission:
+        return Permission.DENY
 
     ctx = ToolContext(permission_callback=deny)
     tools = {"guarded": PermissionTool()}
@@ -176,15 +179,26 @@ async def test_permission_denied_blocks_invoke():
 
 
 async def test_permission_allowed_executes():
-    """When the callback returns True, the tool runs normally."""
+    """When the callback allows, the tool runs normally."""
 
-    async def allow(_name: str, _desc: str) -> bool:
-        return True
+    async def allow(_request: PermissionRequest) -> Permission:
+        return Permission.ALLOW
 
     ctx = ToolContext(permission_callback=allow)
     tools = {"guarded": PermissionTool()}
     msg, _ = await dispatch(_call("guarded", {"text": "hello"}), tools, ctx)
     assert msg.content == "hello"
+
+
+async def test_anything_but_allow_is_a_denial():
+    async def old_style(_request: PermissionRequest) -> bool:
+        return True
+
+    ctx = ToolContext(permission_callback=old_style)
+    msg, _ = await dispatch(
+        _call("guarded", {"text": "x"}), {"guarded": PermissionTool()}, ctx
+    )
+    assert msg.content == "permission denied: user rejected guarded"
 
 
 async def test_permission_not_checked_when_no_callback():
@@ -199,10 +213,10 @@ async def test_permission_not_checked_when_tool_doesnt_need_it():
     """Tools that return needs_permission=False skip the callback entirely."""
     called = False
 
-    async def should_not_be_called(_name: str, _desc: str) -> bool:
+    async def should_not_be_called(_request: PermissionRequest) -> Permission:
         nonlocal called
         called = True
-        return True
+        return Permission.ALLOW
 
     ctx = ToolContext(permission_callback=should_not_be_called)
     tools = {"echo": EchoTool()}
@@ -211,26 +225,47 @@ async def test_permission_not_checked_when_tool_doesnt_need_it():
     assert not called
 
 
-async def test_permission_callback_receives_description():
-    """The callback receives the tool name and permission description."""
-    received: list[tuple[str, str]] = []
+async def test_permission_callback_receives_the_call_and_description():
+    received: list[PermissionRequest] = []
 
-    async def capture(name: str, desc: str) -> bool:
-        received.append((name, desc))
-        return True
+    async def capture(request: PermissionRequest) -> Permission:
+        received.append(request)
+        return Permission.ALLOW
 
     ctx = ToolContext(permission_callback=capture)
     tools = {"guarded": PermissionTool()}
-    await dispatch(_call("guarded", {"text": "yo"}), tools, ctx)
-    assert len(received) == 1
-    assert received[0][0] == "guarded"
-    assert "yo" in received[0][1]
+    call = _call("guarded", {"text": "yo"})
+    await dispatch(call, tools, ctx)
+    assert received == [PermissionRequest(call, "Echo 'yo'")]
+
+
+async def test_pending_permission_pauses_the_run_without_running_the_tool():
+    ran = False
+
+    class Guarded(PermissionTool):
+        async def invoke(self, args: EchoInput, ctx: ToolContext) -> str:
+            nonlocal ran
+            ran = True
+            return args.text
+
+    async def later(_request: PermissionRequest) -> Permission:
+        return Permission.PENDING
+
+    ctx = ToolContext(permission_callback=later)
+    msg, parts = await dispatch(
+        _call("guarded", {"text": "x"}), {"guarded": Guarded()}, ctx
+    )
+    assert msg.content == PENDING_APPROVAL
+    assert msg.tool_call_id == "call_1"
+    assert parts == []
+    assert ctx.suspend.is_set()
+    assert not ran
 
 
 async def test_permission_callback_error_surfaces():
     """If the callback itself raises, the error is captured gracefully."""
 
-    async def boom(_name: str, _desc: str) -> bool:
+    async def boom(_request: PermissionRequest) -> Permission:
         raise RuntimeError("prompt crashed")
 
     ctx = ToolContext(permission_callback=boom)
@@ -259,11 +294,15 @@ def _recorded_ctx(**kwargs) -> tuple[ToolContext, "_Recorder"]:
     return ctx, rec
 
 
-async def _deny(_name: str, _desc: str) -> bool:
-    return False
+async def _deny(_request: PermissionRequest) -> Permission:
+    return Permission.DENY
 
 
-async def _crashing_callback(_name: str, _desc: str) -> bool:
+async def _later(_request: PermissionRequest) -> Permission:
+    return Permission.PENDING
+
+
+async def _crashing_callback(_request: PermissionRequest) -> Permission:
     raise RuntimeError("prompt crashed")
 
 
@@ -307,6 +346,13 @@ async def _crashing_callback(_name: str, _desc: str) -> bool:
             {"permission_callback": _deny},
             ToolStatus.DENIED,
             id="denied",
+        ),
+        pytest.param(
+            {"guarded": PermissionTool()},
+            ("guarded", {"text": "x"}),
+            {"permission_callback": _later},
+            ToolStatus.PENDING,
+            id="pending",
         ),
         pytest.param(
             {"boom": BoomTool()},

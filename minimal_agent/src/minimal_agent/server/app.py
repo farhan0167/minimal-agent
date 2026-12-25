@@ -15,17 +15,31 @@ routes with @app.get(...), middleware, dependencies, and
 """
 
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
+from starlette.types import Scope
 
 from ..agent import Agent, SessionManager
 from ..config import settings
+from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
 from .routes import api_router
 
 _STATIC_DIR = Path(__file__).parent / "static"
+
+
+class _WebUI(StaticFiles):
+    """The bundled web UI. /session/<id> is a page of the UI, not a file,
+    so it gets index.html."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        if PurePath(path).parts[:1] == ("session",):
+            path = "index.html"
+        return await super().get_response(path, scope)
+
 
 _FALLBACK_HTML = """<!doctype html>
 <html>
@@ -53,6 +67,11 @@ def _normalize_agents(agents: Agent | dict[str, Agent]) -> dict[str, Agent]:
 
 class App(FastAPI):
     """FastAPI + an agent registry + pre-wired agent routes + a bundled UI.
+
+    While the app runs, a LocalWorker in this process runs the agents, and
+    `app.client` is the SessionClient the routes use. Your own routes and
+    lifespan can use it too. One process per sessions folder: a second
+    process on the same folder fails at startup with FolderInUseError.
 
     Args:
         agents: A single Agent, or a dict mapping names to Agents. Names
@@ -83,11 +102,12 @@ class App(FastAPI):
         @asynccontextmanager
         async def _lifespan(app: FastAPI):
             self._mount_ui()
-            if user_lifespan is not None:
-                async with user_lifespan(app):
+            async with self._run_agents():
+                if user_lifespan is not None:
+                    async with user_lifespan(app):
+                        yield
+                else:
                     yield
-            else:
-                yield
 
         super().__init__(lifespan=_lifespan, **fastapi_kwargs)
 
@@ -101,6 +121,24 @@ class App(FastAPI):
 
         self.include_router(api_router, prefix="/api")
         self._ui_mounted = False
+        self._client: SessionClient | None = None
+
+    @property
+    def client(self) -> SessionClient:
+        if self._client is None:
+            raise RuntimeError("app.client is ready once the app has started")
+        return self._client
+
+    @asynccontextmanager
+    async def _run_agents(self):
+        inbox = LocalInbox(self.session_manager.base_dir)
+        try:
+            self._client = SessionClient(self.agents, inbox, MemoryFeed())
+            async with LocalWorker(self.agents, inbox, self._client.feed):
+                yield
+        finally:
+            self._client = None
+            inbox.close()
 
     def _mount_ui(self) -> None:
         """Serve the bundled web UI at /, or a pointer page without it."""
@@ -108,7 +146,7 @@ class App(FastAPI):
             return
         self._ui_mounted = True
         if (_STATIC_DIR / "index.html").is_file():
-            self.mount("/", StaticFiles(directory=_STATIC_DIR, html=True), name="ui")
+            self.mount("/", _WebUI(directory=_STATIC_DIR, html=True), name="ui")
         else:
 
             async def fallback(request):

@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..llm.types import ReasoningEffort
+from ..sessions import PendingItem
 
 # --- Requests ---
 
@@ -33,7 +34,7 @@ class AttachmentContent(BaseModel):
     )
 
 
-class ChatRequest(BaseModel):
+class SendMessageRequest(BaseModel):
     message: str = Field(description="The user message to send to the agent.")
     attachments: list[AttachmentContent] | None = Field(
         default=None,
@@ -41,13 +42,19 @@ class ChatRequest(BaseModel):
     )
     reasoning: bool = Field(
         default=True,
-        description="Whether to request a reasoning/thinking trace for this "
-        "turn. Ignored when the agent has no reasoning config.",
+        description="Whether to request a reasoning/thinking trace for the "
+        "run this message starts. Ignored when the agent has no reasoning "
+        "config, or when the message joins a run already going.",
     )
     effort: ReasoningEffort | None = Field(
         default=None,
-        description="Reasoning effort level for this turn "
+        description="Reasoning effort level for the run this message starts "
         "(none|minimal|low|medium|high|xhigh). Ignored when reasoning=false.",
+    )
+    dedupe_key: str | None = Field(
+        default=None,
+        description="Send the same key twice and the message is queued once; "
+        "the repeat returns the first item_id.",
     )
 
 
@@ -109,8 +116,54 @@ class MessageResponse(BaseModel):
     tool_calls: list[dict] | None = None
 
 
-class MessageHistoryResponse(BaseModel):
-    messages: list[MessageResponse]
+class SendMessageResponse(BaseModel):
+    item_id: str = Field(
+        description="The queued message's id. Pass it to DELETE "
+        "/sessions/{id}/items/{item_id} to take it back before the agent sees it."
+    )
+
+
+class AwaitingApproval(BaseModel):
+    tool_call_id: str
+    description: str = Field(description="What the call will do, for the user.")
+
+
+class DecideRequest(BaseModel):
+    allowed: bool
+
+
+class DecideResponse(BaseModel):
+    item_id: str
+
+
+class PublishRequest(BaseModel):
+    event: str = Field(description='The event\'s name, such as "ci.finished".')
+    text: str = Field(description="What happened, for the waiting agents.")
+    key: str | None = Field(
+        None,
+        description="Which one, for an event with a key, such as the commit "
+        "sha for ci.finished.",
+    )
+
+
+class PublishResponse(BaseModel):
+    session_ids: list[str] = Field(description="The sessions that were waiting.")
+
+
+class SessionStateResponse(BaseModel):
+    messages: list[MessageResponse] = Field(description="The saved conversation.")
+    pending: list[PendingItem] = Field(
+        description="Queued messages, notifications and reminders, waits for "
+        "events, and decisions not applied yet, oldest first."
+    )
+    awaiting_approval: list[AwaitingApproval] = Field(
+        description="Tool calls waiting for the user's permission, oldest first."
+    )
+    running: bool = Field(description="Whether the agent is working.")
+    seq: int = Field(
+        description="Pass as `after` to GET /sessions/{id}/events to get "
+        "everything that happens from here on."
+    )
 
 
 class ToolInfo(BaseModel):
@@ -291,7 +344,7 @@ class RunViewResponse(BaseModel):
     status: str | None = Field(
         default=None,
         description=(
-            "completed | max_turns | abandoned | error; null if the run "
+            "completed | max_turns | abandoned | stopped | error; null if the run "
             "never finalized or was recorded without a run frame."
         ),
     )
@@ -310,7 +363,7 @@ class RunSummaryResponse(BaseModel):
     status: str | None = Field(
         default=None,
         description=(
-            "completed | max_turns | abandoned | error; null if the run "
+            "completed | max_turns | abandoned | stopped | error; null if the run "
             "never finalized or was recorded without a run frame."
         ),
     )

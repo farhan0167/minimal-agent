@@ -7,6 +7,7 @@ includes the routers); they reach its instance state through request.app.
 from fastapi import Request
 
 from ..agent import Agent, SessionManager
+from ..sessions import SessionClient
 
 
 def get_agents(request: Request) -> dict[str, Agent]:
@@ -15,3 +16,7 @@ def get_agents(request: Request) -> dict[str, Agent]:
 
 def get_manager(request: Request) -> SessionManager:
     return request.app.session_manager
+
+
+def get_client(request: Request) -> SessionClient:
+    return request.app.client

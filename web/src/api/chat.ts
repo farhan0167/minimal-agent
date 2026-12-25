@@ -1,6 +1,5 @@
 import { parseSSEStream } from "../lib/sse";
-import type { SSEEvent } from "../types/message";
-import type { MessageHistoryResponse } from "../types/message";
+import type { SessionEvent, SessionState } from "../types/message";
 import { apiFetch } from "./client";
 
 export interface FileAttachment {
@@ -21,48 +20,79 @@ export type ReasoningEffort =
   | "high"
   | "xhigh";
 
-/**
- * Send a user message and stream back SSE events from the agent.
- *
- * `reasoning` toggles whether a thinking trace is requested for this turn;
- * `effort` sets its level. Both are per-turn and no-op unless the agent was
- * configured with a reasoning contract on the server.
- */
-export async function* sendMessage(
-  sessionId: string,
-  message: string,
-  signal: AbortSignal,
-  attachments?: FileAttachment[],
-  reasoning?: boolean,
-  effort?: ReasoningEffort,
-): AsyncGenerator<SSEEvent> {
-  const body: Record<string, unknown> = { message };
-  if (attachments && attachments.length > 0) {
-    body.attachments = attachments;
-  }
-  if (reasoning !== undefined) {
-    body.reasoning = reasoning;
-  }
-  if (effort !== undefined) {
-    body.effort = effort;
-  }
-
-  const response = await apiFetch(`/sessions/${sessionId}/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
-
-  yield* parseSSEStream(response, signal);
+export interface SendMessageRequest {
+  message: string;
+  attachments?: FileAttachment[];
+  /** Thinking for the run this message starts; no-op unless the agent has a
+   *  reasoning config. Ignored when the message joins a run already going. */
+  reasoning?: boolean;
+  effort?: ReasoningEffort;
 }
 
 /**
- * Fetch the full message history for a session.
+ * Queue a message for the session's agent. If the agent is working, it sees
+ * the message once its current tool calls finish. The reply arrives on
+ * watchSession(). Returns the queued item's id.
  */
-export async function getMessages(
+export async function sendMessage(
   sessionId: string,
-): Promise<MessageHistoryResponse> {
+  req: SendMessageRequest,
+): Promise<string> {
+  const res = await apiFetch(`/sessions/${sessionId}/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const body: { item_id: string } = await res.json();
+  return body.item_id;
+}
+
+/** The transcript, what's queued, whether the agent is running, and the
+ *  event seq to watch from — read at one moment. */
+export async function getSessionState(sessionId: string): Promise<SessionState> {
   const res = await apiFetch(`/sessions/${sessionId}/messages`);
   return res.json();
+}
+
+/**
+ * Everything the session's agent does after event `after`, live. The stream
+ * stays open until `signal` aborts or the connection drops.
+ */
+export async function* watchSession(
+  sessionId: string,
+  after: number,
+  signal: AbortSignal,
+): AsyncGenerator<SessionEvent> {
+  const response = await apiFetch(
+    `/sessions/${sessionId}/events?after=${after}`,
+    { signal },
+  );
+  yield* parseSSEStream(response, signal);
+}
+
+/** End the current run. A reply being written is cut off; a running tool
+ *  call finishes first. Queued messages stay queued. */
+export async function stopSession(sessionId: string): Promise<void> {
+  await apiFetch(`/sessions/${sessionId}/stop`, { method: "POST" });
+}
+
+/** Take back a queued message, or a wait for an event, before the agent
+ *  sees it. */
+export async function cancelItem(sessionId: string, itemId: string): Promise<void> {
+  await apiFetch(`/sessions/${sessionId}/items/${itemId}`, { method: "DELETE" });
+}
+
+/** Allow or deny a tool call waiting for the user's permission. If allowed,
+ *  the server runs it; either way the agent then carries on. Throws an
+ *  ApiError with status 404 if the call isn't waiting (already decided). */
+export async function decideApproval(
+  sessionId: string,
+  toolCallId: string,
+  allowed: boolean,
+): Promise<void> {
+  await apiFetch(`/sessions/${sessionId}/approvals/${toolCallId}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ allowed }),
+  });
 }

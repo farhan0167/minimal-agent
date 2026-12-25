@@ -4,11 +4,10 @@ import json
 import pytest
 
 from minimal_agent.agent.context import Context, _merge_into_user
-from minimal_agent.agent.message_store import INTERRUPTED_RESPONSE_MARKER
 from minimal_agent.agent.session import SessionConfigMismatchError, SessionManager
 from minimal_agent.context_sources import GitStatusSource
 from minimal_agent.events import CallResponse, RunEnd, RunEndStatus, RunStart
-from minimal_agent.llm.types import Message, Role, Usage
+from minimal_agent.llm.types import Message, Role, ToolCall, Usage
 
 _MODEL = "gpt-4o-mini"
 _BACKEND = "openai"
@@ -554,21 +553,21 @@ def test_read_messages_does_not_write(tmp_path):
     assert _dir_snapshot(session.session_dir) == before
 
 
-def test_read_messages_heals_in_memory_without_touching_the_file(tmp_path):
-    """A crash-interrupted transcript reads back healed — the same view a
-    resume would see — but the heal stays in memory: a GET must not rewrite
-    the user's conversation."""
+def test_read_messages_does_not_heal_a_run_in_progress(tmp_path):
+    """Mid-run the transcript ends with a user message or a tool call still
+    running. A reader must see that as it is, not as a crash repaired; the
+    worker heals for real when it resumes a session."""
     manager = SessionManager(base_dir=tmp_path)
     session = manager.create_session(model=_MODEL, backend=_BACKEND)
-    # Trailing unanswered user message: the crash artifact from_file() heals.
     session.context.add(Message(role=Role.USER, content="hi"))
+    assert [m.role for m in manager.read_messages(session.session_id)] == [Role.USER]
 
-    before = _dir_snapshot(session.session_dir)
+    call = ToolCall(id="call_1", name="bash", arguments={})
+    session.context.add(Message(role=Role.ASSISTANT, tool_calls=[call]))
     messages = manager.read_messages(session.session_id)
 
     assert [m.role for m in messages] == [Role.USER, Role.ASSISTANT]
-    assert messages[-1].content == INTERRUPTED_RESPONSE_MARKER
-    assert _dir_snapshot(session.session_dir) == before
+    assert messages[-1].tool_calls == [call]
 
 
 def test_read_messages_raises_on_mid_file_corruption(tmp_path):

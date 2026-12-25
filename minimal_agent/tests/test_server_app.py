@@ -1,14 +1,33 @@
-"""App (minimal_agent.server) — sessions CRUD, SSE chat, registry routing,
-user-route precedence over the UI mount."""
+"""App (minimal_agent.server) — sessions CRUD, chat over the inbox and the
+event stream, registry routing, user-route precedence over the UI mount."""
 
+import asyncio
 import json
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import ClassVar
 
+import httpx
 import pytest
+import uvicorn
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from minimal_agent import App
-from minimal_agent.agent import Agent, Context
-from minimal_agent.llm.types import GenerateResponse, StreamChunk, Usage
+from minimal_agent.agent import INTERRUPTED_RESPONSE_MARKER, Agent, Context
+from minimal_agent.llm.types import (
+    ContentPart,
+    GenerateResponse,
+    ImagePart,
+    ImageUrl,
+    StreamChunk,
+    ToolCallDelta,
+    Usage,
+)
+from minimal_agent.tools.base import BaseTool
+from minimal_agent.tools.builtin import Event, Sleep, WaitFor
+from minimal_agent.tools.context import ToolContext
 
 # --- Stub LLM -----------------------------------------------------------
 
@@ -20,6 +39,7 @@ class StubLLM:
         self.model = "stub-model"
         self.backend = "openai"
         self.text = text
+        self.thinking: list[tuple[bool, str | None]] = []
 
     async def generate(
         self, *, messages, tools=None, tool_choice=None, reasoning=True, effort=None
@@ -29,6 +49,7 @@ class StubLLM:
     async def stream(
         self, *, messages, tools=None, tool_choice=None, reasoning=True, effort=None
     ):
+        self.thinking.append((reasoning, effort))
         mid = len(self.text) // 2
         yield StreamChunk(text=self.text[:mid])
         yield StreamChunk(text=self.text[mid:])
@@ -67,17 +88,83 @@ def _reset_sse_appstatus():
     AppStatus.should_exit_event = None
 
 
-def parse_sse(body: str) -> list[tuple[str, dict]]:
-    """Parse an SSE body into (event, data) pairs, ignoring pings."""
+@pytest.fixture
+def serve(unused_tcp_port):
+    """Run an App on real uvicorn: TestClient can't read an event stream
+    that never ends."""
+
+    @asynccontextmanager
+    async def start(app: App) -> AsyncIterator[httpx.AsyncClient]:
+        config = uvicorn.Config(
+            app, host="127.0.0.1", port=unused_tcp_port, log_level="warning"
+        )
+        server = uvicorn.Server(config)
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            if task.done():
+                await task
+            await asyncio.sleep(0.01)
+        try:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{unused_tcp_port}/api"
+            ) as http:
+                yield http
+        finally:
+            server.should_exit = True
+            await task
+
+    return start
+
+
+async def create(http: httpx.AsyncClient, agent: str | None = None) -> str:
+    resp = await http.post("/sessions", json={"agent": agent})
+    assert resp.status_code == 201
+    return resp.json()["session_id"]
+
+
+async def send(http: httpx.AsyncClient, session_id: str, message: str, **body) -> str:
+    resp = await http.post(
+        f"/sessions/{session_id}/messages", json={"message": message, **body}
+    )
+    assert resp.status_code == 202
+    return resp.json()["item_id"]
+
+
+async def watch(
+    http: httpx.AsyncClient, session_id: str, *, after: int = 0, until: str
+) -> list[dict]:
+    """The session's events after `after`, up to the first of type `until`."""
     events = []
-    event = None
-    for line in body.splitlines():
-        if line.startswith("event:"):
-            event = line.split(":", 1)[1].strip()
-        elif line.startswith("data:") and event is not None:
-            events.append((event, json.loads(line.split(":", 1)[1].strip())))
-            event = None
-    return events
+    async with asyncio.timeout(5):
+        async with http.stream(
+            "GET", f"/sessions/{session_id}/events", params={"after": after}
+        ) as resp:
+            assert resp.status_code == 200
+            async for line in resp.aiter_lines():
+                if line.startswith("data:"):
+                    event = json.loads(line.removeprefix("data:"))
+                    events.append(event)
+                    if event["type"] == until:
+                        return events
+    raise AssertionError(f"the stream ended before {until}")
+
+
+def of_type(events: list[dict], event_type: str) -> list[dict]:
+    return [e["data"] for e in events if e["type"] == event_type]
+
+
+def send_and_wait(client: TestClient, session_id: str, message: str) -> None:
+    """Send, then poll until the agent is done. For tests that only need
+    the run to have happened."""
+    url = f"/api/sessions/{session_id}/messages"
+    assert client.post(url, json={"message": message}).status_code == 202
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        state = client.get(url).json()
+        if not state["running"] and not state["pending"]:
+            return
+        time.sleep(0.01)
+    raise AssertionError("the run never finished")
 
 
 # --- Basics --------------------------------------------------------------
@@ -157,33 +244,65 @@ def test_multi_agent_requires_name(tmp_path):
         assert resp.json()["agent"] == "beta"
 
 
-# --- Chat (SSE) ----------------------------------------------------------
+# --- Chat: send, watch, stop ---------------------------------------------
 
 
-def test_chat_streams_and_persists(tmp_path):
-    app = make_app(tmp_path)
-    with TestClient(app) as client:
-        session_id = client.post("/api/sessions", json={}).json()["session_id"]
+async def test_send_streams_the_reply_and_saves_it(tmp_path, serve):
+    async with serve(make_app(tmp_path)) as http:
+        session_id = await create(http)
+        item_id = await send(http, session_id, "hi")
+        events = await watch(http, session_id, until="run.ended")
 
-        resp = client.post(f"/api/sessions/{session_id}/chat", json={"message": "hi"})
-        assert resp.status_code == 200
-        events = parse_sse(resp.text)
+        assert [e["type"] for e in events] == [
+            "item.queued",
+            "item.delivered",
+            "run.started",
+            "delta",
+            "delta",
+            "assistant",
+            "run.ended",
+        ]
+        assert [e["seq"] for e in events] == list(range(1, 8))
+        assert of_type(events, "item.queued")[0]["item_id"] == item_id
+        assert "".join(d["text"] for d in of_type(events, "delta")) == (
+            "Hello from stub."
+        )
+        (assistant,) = of_type(events, "assistant")
+        assert assistant["message"]["content"] == "Hello from stub."
+        (ended,) = of_type(events, "run.ended")
+        assert ended["status"] == "completed"
+        assert ended["usage"]["total_tokens"] == 15
 
-        deltas = "".join(d["text"] for e, d in events if e == "delta")
-        assert deltas == "Hello from stub."
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        assert [m["role"] for m in state["messages"]] == ["user", "assistant"]
+        assert state["messages"][1]["content"] == "Hello from stub."
+        assert state["pending"] == []
+        assert state["running"] is False
+        assert state["seq"] == 7
 
-        assistants = [d for e, d in events if e == "assistant"]
-        assert len(assistants) == 1
-        assert assistants[0]["content"] == "Hello from stub."
+        replay = await watch(http, session_id, after=5, until="run.ended")
+        assert [e["seq"] for e in replay] == [6, 7]
 
-        (done,) = [d for e, d in events if e == "done"]
-        assert done["usage"]["total_tokens"] == 15
 
-        # History persisted: user turn + committed assistant turn.
-        messages = client.get(f"/api/sessions/{session_id}/messages").json()["messages"]
-        roles = [m["role"] for m in messages]
-        assert roles == ["user", "assistant"]
-        assert messages[1]["content"] == "Hello from stub."
+async def test_send_sets_thinking_for_the_run(tmp_path, serve):
+    agent = make_agent(tmp_path / "ws")
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "hi", reasoning=False, effort="high")
+        await watch(http, session_id, until="run.ended")
+
+    assert agent.llm.thinking == [(False, "high")]
+
+
+async def test_a_repeated_dedupe_key_is_queued_once(tmp_path, serve):
+    async with serve(make_app(tmp_path)) as http:
+        session_id = await create(http)
+        first = await send(http, session_id, "hi", dedupe_key="msg-1")
+        again = await send(http, session_id, "hi", dedupe_key="msg-1")
+        events = await watch(http, session_id, until="run.ended")
+
+    assert again == first
+    assert len(of_type(events, "item.queued")) == 1
 
 
 class ReasoningStubLLM(StubLLM):
@@ -200,7 +319,7 @@ class ReasoningStubLLM(StubLLM):
         yield StreamChunk(finish_reason="stop", usage=self._usage())
 
 
-def test_chat_streams_reasoning_and_persists(tmp_path):
+async def test_reasoning_streams_and_is_saved(tmp_path, serve):
     agent = Agent(
         llm=ReasoningStubLLM(),
         tools=[],
@@ -208,26 +327,20 @@ def test_chat_streams_reasoning_and_persists(tmp_path):
         context_sources=[],
         workspace_root=tmp_path / "ws",
     )
-    app = make_app(tmp_path, agents=agent)
-    with TestClient(app) as client:
-        session_id = client.post("/api/sessions", json={}).json()["session_id"]
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "hi")
+        events = await watch(http, session_id, until="run.ended")
 
-        resp = client.post(f"/api/sessions/{session_id}/chat", json={"message": "hi"})
-        events = parse_sse(resp.text)
-
-        # Reasoning streams on its own channel, ahead of the answer deltas.
-        reasoning = "".join(d["text"] for e, d in events if e == "reasoning")
+        reasoning = "".join(d["text"] for d in of_type(events, "reasoning"))
         assert reasoning == "Let me think."
-        deltas = "".join(d["text"] for e, d in events if e == "delta")
+        deltas = "".join(d["text"] for d in of_type(events, "delta"))
         assert deltas == "Hello from stub."
+        (assistant,) = of_type(events, "assistant")
+        assert assistant["message"]["reasoning"] == "Let me think."
 
-        # The committed assistant message carries the full trace.
-        (assistant,) = [d for e, d in events if e == "assistant"]
-        assert assistant["reasoning"] == "Let me think."
-
-        # History round-trips the trace.
-        messages = client.get(f"/api/sessions/{session_id}/messages").json()["messages"]
-        assert messages[1]["reasoning"] == "Let me think."
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        assert state["messages"][1]["reasoning"] == "Let me think."
 
 
 class ToolCallStubLLM(StubLLM):
@@ -240,10 +353,6 @@ class ToolCallStubLLM(StubLLM):
     async def stream(
         self, *, messages, tools=None, tool_choice=None, reasoning=True, effort=None
     ):
-        from minimal_agent.llm.types import ToolCallDelta
-
-        # First turn: emit a tool call. Second turn (after the tool result
-        # lands in history): emit the final answer.
         if not any(m.role.value == "tool" for m in messages):
             yield StreamChunk(
                 tool_calls=[ToolCallDelta(index=0, id="call_1", name="echo")]
@@ -258,166 +367,383 @@ class ToolCallStubLLM(StubLLM):
             yield StreamChunk(finish_reason="stop", usage=self._usage())
 
 
-def test_chat_streams_tool_call_deltas(tmp_path):
-    from typing import ClassVar
+class EchoInput(BaseModel):
+    text: str
 
-    from pydantic import BaseModel
 
-    from minimal_agent.tools.base import BaseTool
-    from minimal_agent.tools.context import ToolContext
+class EchoTool(BaseTool[EchoInput, str]):
+    name: ClassVar[str] = "echo"
+    input_schema: ClassVar[type[BaseModel]] = EchoInput
 
-    class EchoInput(BaseModel):
-        text: str
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.release.set()
 
-    class EchoTool(BaseTool[EchoInput, str]):
-        name: ClassVar[str] = "echo"
-        input_schema: ClassVar[type[BaseModel]] = EchoInput
+    async def invoke(self, args: EchoInput, ctx: ToolContext) -> str:
+        self.started.set()
+        await self.release.wait()
+        return args.text
 
-        async def invoke(self, args: EchoInput, ctx: ToolContext) -> str:
-            return args.text
 
-    agent = Agent(
-        llm=ToolCallStubLLM(),
-        tools=[EchoTool()],
+def tool_agent(tmp_path, tool: BaseTool, llm: StubLLM | None = None) -> Agent:
+    return Agent(
+        llm=llm or ToolCallStubLLM(),
+        tools=[tool],
         prompt="You are a test agent.",
         context_sources=[],
         workspace_root=tmp_path / "ws",
     )
-    app = make_app(tmp_path, agents=agent)
-    with TestClient(app) as client:
-        session_id = client.post("/api/sessions", json={}).json()["session_id"]
 
-        resp = client.post(f"/api/sessions/{session_id}/chat", json={"message": "hi"})
-        events = parse_sse(resp.text)
 
-        # Argument fragments stream on their own channel, in order.
-        deltas = [d["tool_calls"] for e, d in events if e == "tool_call_delta"]
-        assert deltas == [
-            [{"index": 0, "id": "call_1", "name": "echo"}],
-            [{"index": 0, "arguments": '{"tex'}],
-            [{"index": 0, "arguments": 't": "hi"}'}],
-        ]
+async def test_tool_call_deltas_stream(tmp_path, serve):
+    async with serve(
+        make_app(tmp_path, agents=tool_agent(tmp_path, EchoTool()))
+    ) as http:
+        session_id = await create(http)
+        await send(http, session_id, "hi")
+        events = await watch(http, session_id, until="run.ended")
 
-        # The committed assistant message carries the assembled call, and the
-        # fragments concatenate to exactly its argument JSON.
-        first_assistant = next(d for e, d in events if e == "assistant")
-        assert first_assistant["tool_calls"][0]["arguments"] == {"text": "hi"}
-
-        (tool_result,) = [d for e, d in events if e == "tool_result"]
-        assert tool_result["content"] == "hi"
+    assert [d["tool_calls"] for d in of_type(events, "tool_call_delta")] == [
+        [{"index": 0, "id": "call_1", "name": "echo"}],
+        [{"index": 0, "arguments": '{"tex'}],
+        [{"index": 0, "arguments": 't": "hi"}'}],
+    ]
+    first_assistant = of_type(events, "assistant")[0]["message"]
+    assert first_assistant["tool_calls"][0]["arguments"] == {"text": "hi"}
+    (tool_result,) = of_type(events, "tool_result")
+    assert tool_result["message"]["content"] == "hi"
 
 
 _PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="
 
 
-def test_chat_streams_image_parts_flushed_after_tool_batch(tmp_path):
-    """Images a tool reads reach the client live, not only on reload.
+class ShowInput(BaseModel):
+    path: str
 
-    The loop can't put non-text parts on a `tool` message, so it flushes them
-    as a trailing user message. That message must be forwarded (as user_parts)
-    — otherwise the UI shows nothing until the session is reloaded.
-    """
-    from typing import ClassVar
 
-    from pydantic import BaseModel
+class ShowImageTool(BaseTool[ShowInput, str]):
+    """Multimodal tool: text on the tool message, image relocated."""
 
-    from minimal_agent.llm.types import ContentPart, ImagePart, ImageUrl
-    from minimal_agent.tools.base import BaseTool
-    from minimal_agent.tools.context import ToolContext
+    name: ClassVar[str] = "echo"
+    input_schema: ClassVar[type[BaseModel]] = ShowInput
 
-    class ShowInput(BaseModel):
-        path: str
+    async def invoke(self, args: ShowInput, ctx: ToolContext) -> str:
+        return "read 1 image"
 
-    class ShowImageTool(BaseTool[ShowInput, str]):
-        """Multimodal tool: text on the tool message, image relocated."""
+    def render_parts_for_assistant(self, out: str) -> list[ContentPart]:
+        return [ImagePart(image_url=ImageUrl(url=_PIXEL))]
 
-        name: ClassVar[str] = "echo"  # reuse ToolCallStubLLM's call
-        input_schema: ClassVar[type[BaseModel]] = ShowInput
 
-        async def invoke(self, args: ShowInput, ctx: ToolContext) -> str:
-            return "read 1 image"
+class ShowStubLLM(StubLLM):
+    async def stream(self, *, messages, **kw):
+        if not any(m.role.value == "tool" for m in messages):
+            yield StreamChunk(tool_calls=[ToolCallDelta(index=0, id="c1", name="echo")])
+            yield StreamChunk(
+                tool_calls=[ToolCallDelta(index=0, arguments='{"path": "x.png"}')]
+            )
+            yield StreamChunk(finish_reason="tool_calls", usage=self._usage())
+        else:
+            yield StreamChunk(text="That's a pixel.")
+            yield StreamChunk(finish_reason="stop", usage=self._usage())
 
-        def render_parts_for_assistant(self, out: str) -> list[ContentPart]:
-            return [ImagePart(image_url=ImageUrl(url=_PIXEL))]
 
-    class ShowStubLLM(ToolCallStubLLM):
-        async def stream(self, *, messages, **kw):
-            from minimal_agent.llm.types import ToolCallDelta
+async def test_image_parts_flushed_after_a_tool_batch_stream(tmp_path, serve):
+    """The loop can't put non-text parts on a `tool` message, so it flushes
+    them as a trailing user message. It must reach the UI live, as
+    user_parts, and match what a reload shows."""
+    agent = tool_agent(tmp_path, ShowImageTool(), llm=ShowStubLLM())
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "hi")
+        events = await watch(http, session_id, until="run.ended")
 
-            if not any(m.role.value == "tool" for m in messages):
-                yield StreamChunk(
-                    tool_calls=[ToolCallDelta(index=0, id="c1", name="echo")]
-                )
-                yield StreamChunk(
-                    tool_calls=[ToolCallDelta(index=0, arguments='{"path": "x.png"}')]
-                )
-                yield StreamChunk(finish_reason="tool_calls", usage=self._usage())
-            else:
-                yield StreamChunk(text="That's a pixel.")
-                yield StreamChunk(finish_reason="stop", usage=self._usage())
-
-    agent = Agent(
-        llm=ShowStubLLM(),
-        tools=[ShowImageTool()],
-        prompt="You are a test agent.",
-        context_sources=[],
-        workspace_root=tmp_path / "ws",
-    )
-    app = make_app(tmp_path, agents=agent)
-    with TestClient(app) as client:
-        session_id = client.post("/api/sessions", json={}).json()["session_id"]
-        resp = client.post(f"/api/sessions/{session_id}/chat", json={"message": "hi"})
-        events = parse_sse(resp.text)
-
-        # The flushed image is forwarded live, after the tool result.
-        (parts,) = [d for e, d in events if e == "user_parts"]
-        assert parts["role"] == "user"
-        assert parts["content"] == [{"type": "image_url", "image_url": {"url": _PIXEL}}]
-
-        names = [e for e, _ in events]
-        assert names.index("tool_result") < names.index("user_parts")
-
-        # And the live stream agrees with what a reload would show.
-        history = client.get(f"/api/sessions/{session_id}/messages").json()["messages"]
-        flushed = [
-            m for m in history if m["role"] == "user" and isinstance(m["content"], list)
+        (parts,) = of_type(events, "user_parts")
+        assert parts["message"]["role"] == "user"
+        assert parts["message"]["content"] == [
+            {"type": "image_url", "image_url": {"url": _PIXEL}}
         ]
-        assert flushed and flushed[-1]["content"] == parts["content"]
+        types = [e["type"] for e in events]
+        assert types.index("tool_result") < types.index("user_parts")
 
-        # The frontend's history renderer keys on the flush directly following
-        # a tool message (multimodal-tool-results ordering: assistant → tool →
-        # user(parts)) to tell it apart from a typed upload. Pin that ordering
-        # so a loop change that breaks it fails here, not silently in the UI.
-        flush_idx = next(
-            i
-            for i, m in enumerate(history)
-            if m["role"] == "user" and isinstance(m["content"], list)
-        )
-        assert history[flush_idx - 1]["role"] == "tool"
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        history = state["messages"]
+
+    # The web UI tells a flush from a typed upload by the tool message right
+    # before it (assistant → tool → user(parts)). Pin that ordering.
+    flush_idx = next(
+        i
+        for i, m in enumerate(history)
+        if m["role"] == "user" and isinstance(m["content"], list)
+    )
+    assert history[flush_idx]["content"] == parts["message"]["content"]
+    assert history[flush_idx - 1]["role"] == "tool"
 
 
-def test_chat_routes_to_session_agent(tmp_path):
+async def test_send_routes_to_the_sessions_agent(tmp_path, serve):
     agents = {
         "alpha": make_agent(tmp_path / "ws", text="I am alpha."),
         "beta": make_agent(tmp_path / "ws", text="I am beta."),
     }
-    app = make_app(tmp_path, agents=agents)
-    with TestClient(app) as client:
-        session_id = client.post("/api/sessions", json={"agent": "beta"}).json()[
-            "session_id"
-        ]
-        resp = client.post(
-            f"/api/sessions/{session_id}/chat", json={"message": "who are you"}
+    async with serve(make_app(tmp_path, agents=agents)) as http:
+        session_id = await create(http, agent="beta")
+        await send(http, session_id, "who are you")
+        events = await watch(http, session_id, until="run.ended")
+
+    assert of_type(events, "assistant")[0]["message"]["content"] == "I am beta."
+
+
+class SlowStubLLM(StubLLM):
+    """Writes the first half, waits for release, then writes the rest."""
+
+    def __init__(self, text: str = "Hello from stub."):
+        super().__init__(text)
+        self.release = asyncio.Event()
+
+    async def stream(self, *, messages, **kw):
+        mid = len(self.text) // 2
+        yield StreamChunk(text=self.text[:mid])
+        await self.release.wait()
+        yield StreamChunk(text=self.text[mid:])
+        yield StreamChunk(finish_reason="stop", usage=self._usage())
+
+
+async def test_stop_cuts_off_the_reply_being_written(tmp_path, serve):
+    llm = SlowStubLLM()
+    agent = Agent(
+        llm=llm,
+        tools=[],
+        prompt="You are a test agent.",
+        context_sources=[],
+        workspace_root=tmp_path / "ws",
+    )
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "hi")
+        started = await watch(http, session_id, until="delta")
+        assert (await http.post(f"/sessions/{session_id}/stop")).status_code == 204
+        llm.release.set()
+        events = await watch(
+            http, session_id, after=started[-1]["seq"], until="run.ended"
         )
-        assistants = [d for e, d in parse_sse(resp.text) if e == "assistant"]
-        assert assistants[0]["content"] == "I am beta."
+
+        (assistant,) = of_type(events, "assistant")
+        cut_off = f"Hello fr\n\n{INTERRUPTED_RESPONSE_MARKER}"
+        assert assistant["message"]["content"] == cut_off
+        assert of_type(events, "run.ended")[0]["status"] == "stopped"
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        assert state["messages"][-1]["content"] == cut_off
 
 
-def test_chat_unknown_session_is_404(tmp_path):
+async def test_a_message_sent_mid_run_waits_and_can_be_cancelled(tmp_path, serve):
+    tool = EchoTool()
+    tool.release.clear()
+    async with serve(make_app(tmp_path, agents=tool_agent(tmp_path, tool))) as http:
+        session_id = await create(http)
+        await send(http, session_id, "hi")
+        await asyncio.wait_for(tool.started.wait(), timeout=5)
+        item_id = await send(http, session_id, "never mind")
+
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        assert state["running"] is True
+        assert [p["id"] for p in state["pending"]] == [item_id]
+        assert (await http.delete(f"/sessions/{session_id}")).status_code == 409
+
+        cancel = f"/sessions/{session_id}/items/{item_id}"
+        assert (await http.delete(cancel)).status_code == 204
+        assert (await http.delete(cancel)).status_code == 404
+        tool.release.set()
+        events = await watch(http, session_id, until="run.ended")
+
+        assert of_type(events, "item.cancelled") == [{"item_id": item_id}]
+        delivered = [d["item_id"] for d in of_type(events, "item.delivered")]
+        assert item_id not in delivered
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        assert "never mind" not in [m["content"] for m in state["messages"]]
+        assert (await http.delete(f"/sessions/{session_id}")).status_code == 204
+
+
+class SleepStubLLM(StubLLM):
+    async def stream(
+        self, *, messages, tools=None, tool_choice=None, reasoning=True, effort=None
+    ):
+        arguments = '{"until": null, "seconds": 600, "note": "check deploy #42"}'
+        call = ToolCallDelta(index=0, id="call_1", name="sleep", arguments=arguments)
+        yield StreamChunk(tool_calls=[call])
+        yield StreamChunk(finish_reason="tool_calls", usage=self._usage())
+
+
+async def test_a_sleeping_session_shows_its_wakeup_and_stop_cancels_it(tmp_path, serve):
+    agent = tool_agent(tmp_path, Sleep(), llm=SleepStubLLM())
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "deploy it")
+        events = await watch(http, session_id, until="run.ended")
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        stop = await http.post(f"/sessions/{session_id}/stop")
+        after_stop = (await http.get(f"/sessions/{session_id}/messages")).json()
+
+    assert of_type(events, "run.ended")[0]["status"] == "suspended"
+    assert state["running"] is False
+    [wakeup] = state["pending"]
+    assert (wakeup["kind"], wakeup["slot"], wakeup["content"]) == (
+        "reminder",
+        "sleep",
+        "check deploy #42",
+    )
+    assert wakeup["run_at"] is not None
+    assert stop.status_code == 204
+    assert after_stop["pending"] == []
+
+
+class GuardedInput(BaseModel):
+    path: str
+
+
+class GuardedTool(BaseTool[GuardedInput, str]):
+    name: ClassVar[str] = "delete"
+    input_schema: ClassVar[type[BaseModel]] = GuardedInput
+
+    async def invoke(self, args: GuardedInput, ctx: ToolContext) -> str:
+        return f"deleted {args.path}"
+
+    def needs_permission(self, args: GuardedInput) -> bool:
+        return True
+
+    def permission_description(self, args: GuardedInput) -> str:
+        return f"Delete {args.path}"
+
+
+class OneCallStubLLM(StubLLM):
+    """Calls one tool when the user writes; says Done. after anything else."""
+
+    def __init__(self, name: str, arguments: str):
+        super().__init__("Done.")
+        self.call = ToolCallDelta(index=0, id="call_1", name=name, arguments=arguments)
+
+    async def stream(
+        self, *, messages, tools=None, tool_choice=None, reasoning=True, effort=None
+    ):
+        if messages[-1].content == "clean up":
+            yield StreamChunk(tool_calls=[self.call])
+            yield StreamChunk(finish_reason="tool_calls", usage=self._usage())
+            return
+        async for chunk in super().stream(messages=messages):
+            yield chunk
+
+
+async def test_a_call_waits_for_approval_and_allow_runs_it(tmp_path, serve):
+    llm = OneCallStubLLM("delete", '{"path": "build/"}')
+    agent = tool_agent(tmp_path, GuardedTool(), llm=llm)
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "clean up")
+        events = await watch(http, session_id, until="run.ended")
+        waiting = (await http.get(f"/sessions/{session_id}/messages")).json()
+        url = f"/sessions/{session_id}/approvals/call_1"
+        allow = await http.post(url, json={"allowed": True})
+        after = await watch(http, session_id, after=waiting["seq"], until="run.ended")
+        again = await http.post(url, json={"allowed": False})
+        done = (await http.get(f"/sessions/{session_id}/messages")).json()
+
+    requested = {"tool_call_id": "call_1", "description": "Delete build/"}
+    assert of_type(events, "approval.requested") == [requested]
+    assert of_type(events, "run.ended")[0]["status"] == "suspended"
+    assert waiting["awaiting_approval"] == [requested]
+    assert allow.status_code == 202
+    [queued] = of_type(after, "item.queued")
+    assert (queued["item_id"], queued["kind"], queued["decision"]) == (
+        allow.json()["item_id"],
+        "approval",
+        {"tool_call_id": "call_1", "allowed": True},
+    )
+    assert "deleted build/" in of_type(after, "item.delivered")[0]["message"]["content"]
+    assert of_type(after, "run.ended")[0]["status"] == "completed"
+    assert again.status_code == 404
+    assert done["awaiting_approval"] == []
+    assert done["messages"][-1]["content"] == "Done."
+
+
+async def test_deny_refuses_the_waiting_call(tmp_path, serve):
+    llm = OneCallStubLLM("delete", '{"path": "build/"}')
+    agent = tool_agent(tmp_path, GuardedTool(), llm=llm)
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "clean up")
+        await watch(http, session_id, until="run.ended")
+        seq = (await http.get(f"/sessions/{session_id}/messages")).json()["seq"]
+        url = f"/sessions/{session_id}/approvals/call_1"
+        deny = await http.post(url, json={"allowed": False})
+        after = await watch(http, session_id, after=seq, until="run.ended")
+
+    assert deny.status_code == 202
+    assert of_type(after, "item.queued")[0]["decision"]["allowed"] is False
+    assert of_type(after, "item.delivered")[0]["message"]["content"] == (
+        '<approval tool_call_id="call_1">\nThe user denied "Delete build/". '
+        "Don't work around it. If you're not sure what they want, ask.\n"
+        "</approval>"
+    )
+
+
+async def test_publishing_an_event_wakes_the_waiting_session(tmp_path, serve):
+    arguments = (
+        '{"event": "ci.finished", "key": "a1b2c3d", "wait_until": null, '
+        '"wait_seconds": null, "if_no_event": null}'
+    )
+    llm = OneCallStubLLM("wait_for", arguments)
+    events = [Event("ci.finished", "CI finished", key="the commit sha")]
+    agent = tool_agent(tmp_path, WaitFor(events), llm=llm)
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "clean up")
+        await watch(http, session_id, until="run.ended")
+        waiting = (await http.get(f"/sessions/{session_id}/messages")).json()
+        other = await http.post(
+            "/events", json={"event": "ci.finished", "text": "x", "key": "e4f5a6b"}
+        )
+        published = await http.post(
+            "/events",
+            json={"event": "ci.finished", "text": "run 42 passed", "key": "a1b2c3d"},
+        )
+        after = await watch(http, session_id, after=waiting["seq"], until="run.ended")
+
+    [wait] = waiting["pending"]
+    assert (wait["kind"], wait["event"], wait["event_key"]) == (
+        "notification",
+        "ci.finished",
+        "a1b2c3d",
+    )
+    assert other.json() == {"session_ids": []}
+    assert published.json() == {"session_ids": [session_id]}
+    [delivered] = of_type(after, "item.delivered")
+    assert delivered["message"]["content"] == (
+        "<notification>\nci.finished (a1b2c3d): run 42 passed\n</notification>"
+    )
+
+
+def test_chat_routes_404_for_an_unknown_session(tmp_path):
     app = make_app(tmp_path)
     with TestClient(app) as client:
-        resp = client.post("/api/sessions/nope/chat", json={"message": "hi"})
-        assert resp.status_code == 404
+        base = "/api/sessions/nope"
+        assert (
+            client.post(f"{base}/messages", json={"message": "hi"}).status_code == 404
+        )
+        assert client.get(f"{base}/messages").status_code == 404
+        assert client.get(f"{base}/events").status_code == 404
+        assert client.post(f"{base}/stop").status_code == 404
+        assert client.delete(f"{base}/items/x").status_code == 404
+        decide = client.post(f"{base}/approvals/call_1", json={"allowed": True})
+        assert decide.status_code == 404
+
+
+def test_app_client_is_ready_only_while_running(tmp_path):
+    app = make_app(tmp_path)
+    with pytest.raises(RuntimeError, match="started"):
+        _ = app.client
+    with TestClient(app):
+        assert app.client.agents is app.agents
+    with pytest.raises(RuntimeError, match="started"):
+        _ = app.client
 
 
 # --- Read-only inspection ------------------------------------------------
@@ -449,7 +775,7 @@ def test_inspection_routes_work_for_a_custom_context_cls(tmp_path):
     so failed its own context_cls check with a 500."""
     with TestClient(_custom_context_app(tmp_path)) as client:
         session_id = client.post("/api/sessions", json={}).json()["session_id"]
-        client.post(f"/api/sessions/{session_id}/chat", json={"message": "hi"})
+        send_and_wait(client, session_id, "hi")
 
         assert client.get(f"/api/sessions/{session_id}").status_code == 200
         resp = client.get(f"/api/sessions/{session_id}/messages")
@@ -473,7 +799,7 @@ def test_inspection_does_not_write_to_the_session(tmp_path):
     app = make_app(tmp_path)
     with TestClient(app) as client:
         session_id = client.post("/api/sessions", json={}).json()["session_id"]
-        client.post(f"/api/sessions/{session_id}/chat", json={"message": "hi"})
+        send_and_wait(client, session_id, "hi")
 
         session_dir = tmp_path / "sessions" / session_id
         before = {
@@ -540,6 +866,24 @@ def test_bundled_ui_served_at_root(tmp_path, monkeypatch):
         assert "bundled ui" in root.text
         # API still wins over the catch-all static mount.
         assert client.get("/api/health").status_code == 200
+
+
+def test_a_session_page_gets_the_ui(tmp_path, monkeypatch):
+    import minimal_agent.server.app as server_app
+
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<html><body>bundled ui</body></html>")
+    monkeypatch.setattr(server_app, "_STATIC_DIR", static)
+
+    with TestClient(make_app(tmp_path)) as client:
+        page = client.get("/session/20261225-185236-846b")
+        assert (page.status_code, page.text) == (
+            200,
+            static.joinpath("index.html").read_text(),
+        )
+        assert client.get("/sessions/x").status_code == 404
+        assert client.get("/nope").status_code == 404
 
 
 def test_user_lifespan_composes(tmp_path, monkeypatch):

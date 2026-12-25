@@ -9,6 +9,7 @@ from rich.spinner import Spinner
 
 from minimal_agent.agent import Agent, Session
 from minimal_agent.llm.types import Message, Role, StreamChunk
+from minimal_agent.tools import Permission, PermissionRequest
 
 import render
 
@@ -68,20 +69,26 @@ async def run_loop(agent: Agent, session: Session) -> None:
             spinner.start()
             stream = render.AssistantStream()
 
-            def _make_permission_callback():
-                async def _ask(tool_name: str, description: str) -> bool:
+            def _with_spinner_paused(prompt):
+                async def _ask(*args):
                     """Pause whichever live region is active, prompt, resume."""
                     was_spinning = spinner.is_started
                     if was_spinning:
                         spinner.stop()
-                    allowed = render.prompt_permission(tool_name, description)
+                    answer = prompt(*args)
                     if was_spinning:
                         spinner.start()
-                    return allowed
+                    return answer
 
                 return _ask
 
-            _ask_permission = _make_permission_callback()
+            _confirm = _with_spinner_paused(render.prompt_permission)
+            _ask_user = _with_spinner_paused(render.prompt_question)
+
+            async def _ask_permission(request: PermissionRequest) -> Permission:
+                if await _confirm(request.tool_call.name, request.description):
+                    return Permission.ALLOW
+                return Permission.DENY
 
             # Usage accounting is automatic (the session subscribes to its
             # scope's totals) — no on_usage wiring needed for it.
@@ -89,6 +96,7 @@ async def run_loop(agent: Agent, session: Session) -> None:
                 session.context,
                 stream=True,
                 permission_callback=_ask_permission,
+                ask_callback=_ask_user,
             ):
                 if isinstance(item, StreamChunk):
                     # First token of the turn: hand the terminal off from the

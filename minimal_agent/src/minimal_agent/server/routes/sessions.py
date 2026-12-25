@@ -1,13 +1,17 @@
 """Session CRUD routes."""
 
-import shutil
+from fastapi import APIRouter, Depends, HTTPException, Response
 
-from fastapi import APIRouter, Depends, HTTPException
-
-from ...agent import Agent, Session, SessionManager, SessionMeta
-from ..deps import get_agents, get_manager
+from ...agent import SessionManager, SessionMeta
+from ...sessions import (
+    SessionBusyError,
+    SessionClient,
+    SessionNotFoundError,
+    UnknownAgentError,
+)
+from ...sessions.owners import load_agent_name
+from ..deps import get_client, get_manager
 from ..schemas import CreateSessionRequest, SessionListResponse, SessionResponse
-from ..service import UnknownAgentError, create_session, load_agent_name
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -21,9 +25,7 @@ def _agent_name_or_none(manager: SessionManager, session_id: str) -> str | None:
         return None
 
 
-def _session_response(
-    session: Session | SessionMeta, agent: str | None
-) -> SessionResponse:
+def _session_response(session: SessionMeta, agent: str | None) -> SessionResponse:
     return SessionResponse(
         session_id=session.session_id,
         workspace_root=session.workspace_root,
@@ -39,11 +41,11 @@ def _session_response(
 @router.post("", status_code=201, response_model=SessionResponse)
 async def create_session_route(
     req: CreateSessionRequest,
-    agents: dict[str, Agent] = Depends(get_agents),
+    client: SessionClient = Depends(get_client),
     manager: SessionManager = Depends(get_manager),
 ):
     try:
-        name, session = await create_session(agents, manager, req.agent)
+        session_id = await client.create(req.agent)
     except UnknownAgentError as e:
         # No name on a multi-agent App is a malformed request; a name that
         # isn't registered is a missing resource.
@@ -53,7 +55,9 @@ async def create_session_route(
     except ValueError as e:
         # e.g. the agent was constructed without a workspace_root.
         raise HTTPException(status_code=422, detail=str(e)) from e
-    return _session_response(session, agent=name)
+    return _session_response(
+        manager.read_meta(session_id), agent=load_agent_name(manager, session_id)
+    )
 
 
 @router.get("", response_model=SessionListResponse)
@@ -80,10 +84,16 @@ async def get_session_route(
 
 @router.delete("/{session_id}", status_code=204)
 async def delete_session_route(
-    session_id: str,
-    manager: SessionManager = Depends(get_manager),
+    session_id: str, client: SessionClient = Depends(get_client)
 ):
-    session_dir = manager.base_dir / session_id
-    if not session_dir.exists():
-        raise HTTPException(status_code=404, detail="Session not found")
-    shutil.rmtree(session_dir)
+    """Delete the transcript and everything queued. Refused with 409 while
+    the agent is running: stop it first."""
+    try:
+        await client.delete(session_id)
+    except SessionNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Session not found") from e
+    except SessionBusyError as e:
+        raise HTTPException(
+            status_code=409, detail="The agent is running. Stop it first."
+        ) from e
+    return Response(status_code=204)

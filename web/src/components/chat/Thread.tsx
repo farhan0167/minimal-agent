@@ -1,9 +1,11 @@
 import { AuiIf, ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowDownIcon } from "lucide-react";
 import type { ReasoningState } from "../../hooks/use-chat-runtime";
+import type { EventWait, Wakeup } from "../../lib/chat-state";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
 import { AssistantMessage } from "./AssistantMessage";
+import { HarnessMessage } from "./HarnessMessage";
 import { UserMessage } from "./UserMessage";
 import { Composer } from "./Composer";
 
@@ -11,6 +13,12 @@ interface ThreadProps {
   /** Per-turn reasoning knobs, owned by ChatPanel, rendered in the composer. */
   reasoning: ReasoningState;
   onReasoningChange: (next: ReasoningState) => void;
+  /** The agent's booked wake-up, shown in the composer with a Cancel. */
+  wakeup: Wakeup | null;
+  onCancelWakeup: () => void;
+  /** The events the agent waits for, each shown with a Cancel. */
+  waits: EventWait[];
+  onCancelWait: (itemId: string) => void;
 }
 
 /**
@@ -20,7 +28,14 @@ interface ThreadProps {
  * owns only the column layout (one centered 50rem column, the same width for
  * messages and composer).
  */
-export function Thread({ reasoning, onReasoningChange }: ThreadProps) {
+export function Thread({
+  reasoning,
+  onReasoningChange,
+  wakeup,
+  onCancelWakeup,
+  waits,
+  onCancelWait,
+}: ThreadProps) {
   return (
     <ThreadPrimitive.Root className="chat-thread flex h-full flex-col bg-app-bg">
       <ThreadPrimitive.Viewport className="flex flex-1 flex-col overflow-y-auto">
@@ -34,7 +49,13 @@ export function Thread({ reasoning, onReasoningChange }: ThreadProps) {
           </AuiIf>
           <ThreadPrimitive.Messages>
             {({ message }) =>
-              message.role === "user" ? <UserMessage /> : <AssistantMessage />
+              message.role === "user" ? (
+                <UserMessage />
+              ) : message.role === "system" ? (
+                <HarnessMessage />
+              ) : (
+                <AssistantMessage />
+              )
             }
           </ThreadPrimitive.Messages>
         </div>
@@ -52,6 +73,10 @@ export function Thread({ reasoning, onReasoningChange }: ThreadProps) {
             <Composer
               reasoning={reasoning}
               onReasoningChange={onReasoningChange}
+              wakeup={wakeup}
+              onCancelWakeup={onCancelWakeup}
+              waits={waits}
+              onCancelWait={onCancelWait}
             />
           </div>
         </ThreadPrimitive.ViewportFooter>

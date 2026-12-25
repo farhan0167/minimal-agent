@@ -19,6 +19,7 @@ from .base import (
 from .directory_tree import DirectoryTreeSource
 from .git_status import GitStatusSource
 from .skills import SkillsContextSource
+from .wakeup_source import WakeupSource
 from .workspace_source import WorkspaceSource
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "GitStatusSource",
     "Placement",
     "SkillsContextSource",
+    "WakeupSource",
     "WorkspaceSource",
     "build_context_blocks",
     "source_placement",

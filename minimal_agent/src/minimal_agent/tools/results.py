@@ -1,7 +1,7 @@
-"""Result types for the validation and permission pipeline stages.
+"""Result types for the validation stage of the pipeline.
 
-Kept as tiny closed unions so future variants (e.g. `PermissionAllowOnce`)
-can be added without breaking the `Ok | Err` / `Allow | Deny` shape.
+Kept as a tiny closed union so future variants can be added without
+breaking the `Ok | Err` shape.
 """
 
 from dataclasses import dataclass
@@ -20,17 +20,3 @@ class ValidationErr:
 
 
 ValidationResult = Union[ValidationOk, ValidationErr]
-
-
-@dataclass
-class PermissionAllow:
-    decision: Literal["allow"] = "allow"
-
-
-@dataclass
-class PermissionDeny:
-    reason: str
-    decision: Literal["deny"] = "deny"
-
-
-PermissionResult = Union[PermissionAllow, PermissionDeny]

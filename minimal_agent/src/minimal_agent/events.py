@@ -44,6 +44,8 @@ class RunEndStatus(StrEnum):
     COMPLETED = "completed"  # model produced no tool calls
     MAX_TURNS = "max_turns"  # loop budget exhausted
     ABANDONED = "abandoned"  # consumer closed the generator (disconnect)
+    STOPPED = "stopped"  # the host set run()'s stop event
+    SUSPENDED = "suspended"  # a tool set run()'s suspend event to pause the session
     ERROR = "error"  # an exception escaped the loop
 
 
@@ -60,6 +62,7 @@ class ToolStatus(StrEnum):
     VALIDATION_FAILED = "validation_failed"
     PERMISSION_ERROR = "permission_error"
     DENIED = "denied"
+    PENDING = "pending"  # waiting for the user's permission; not run yet
     ERROR = "error"
 
 
