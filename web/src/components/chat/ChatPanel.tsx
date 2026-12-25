@@ -4,6 +4,7 @@ import { useChatRuntime } from "../../hooks/use-chat-runtime";
 import type { ReasoningState } from "../../hooks/use-chat-runtime";
 import { getTools } from "../../api/tools";
 import { buildToolUIs } from "../tools";
+import { DecideApprovalContext } from "../tools/approval";
 import { Thread } from "./Thread";
 
 interface ChatPanelProps {
@@ -23,10 +24,8 @@ export function ChatPanel({ sessionId, agent }: ChatPanelProps) {
     reasoningRef.current = reasoning;
   }, [reasoning]);
 
-  const { runtime, isLoaded, wakeup, cancelWakeup } = useChatRuntime(
-    sessionId,
-    reasoningRef,
-  );
+  const { runtime, isLoaded, wakeup, cancelWakeup, waits, cancelWait, decide } =
+    useChatRuntime(sessionId, reasoningRef);
   const [toolUIs, setToolUIs] = useState<ReturnType<typeof buildToolUIs>>([]);
 
   useEffect(() => {
@@ -49,14 +48,18 @@ export function ChatPanel({ sessionId, agent }: ChatPanelProps) {
         <ToolUI key={i} />
       ))}
 
-      <div className="h-full min-h-0">
-        <Thread
-          reasoning={reasoning}
-          onReasoningChange={setReasoning}
-          wakeup={wakeup}
-          onCancelWakeup={cancelWakeup}
-        />
-      </div>
+      <DecideApprovalContext.Provider value={decide}>
+        <div className="h-full min-h-0">
+          <Thread
+            reasoning={reasoning}
+            onReasoningChange={setReasoning}
+            wakeup={wakeup}
+            onCancelWakeup={cancelWakeup}
+            waits={waits}
+            onCancelWait={cancelWait}
+          />
+        </div>
+      </DecideApprovalContext.Provider>
     </AssistantRuntimeProvider>
   );
 }

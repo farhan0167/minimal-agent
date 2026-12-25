@@ -20,6 +20,7 @@ import {
 } from "@assistant-ui/react";
 import {
   cancelItem,
+  decideApproval,
   getSessionState,
   sendMessage,
   stopSession,
@@ -232,6 +233,29 @@ export function useChatRuntime(
     );
   }, [sessionId, wakeupId]);
 
+  const cancelWait = useCallback(
+    (itemId: string) => {
+      cancelItem(sessionId, itemId).catch((err) =>
+        console.warn("Couldn't cancel the wait.", err),
+      );
+    },
+    [sessionId],
+  );
+
+  /** Shows the decision at once. A 404 means the call was already decided
+   *  (in another tab, say), so the server's outcome follows anyway. */
+  const decide = useCallback(
+    (toolCallId: string, allowed: boolean) => {
+      dispatch({ type: "approval_decided", toolCallId, allowed });
+      decideApproval(sessionId, toolCallId, allowed).catch((err) => {
+        if (err instanceof ApiError && err.status === 404) return;
+        const error = err instanceof Error ? err.message : String(err);
+        dispatch({ type: "approval_failed", toolCallId, error });
+      });
+    },
+    [sessionId],
+  );
+
   const attachments = useMemo(
     () =>
       new CompositeAttachmentAdapter([
@@ -258,5 +282,8 @@ export function useChatRuntime(
     isLoaded: loadedSessionId === sessionId,
     wakeup: state.wakeup,
     cancelWakeup,
+    waits: state.waits,
+    cancelWait,
+    decide,
   };
 }

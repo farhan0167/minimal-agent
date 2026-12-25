@@ -43,12 +43,21 @@ export interface ToolCallDelta {
   arguments?: string;
 }
 
-export type InboxKind = "user" | "reminder" | "notification";
+export type InboxKind = "user" | "reminder" | "notification" | "approval";
 
 /** Marks an item a session keeps one of: "sleep" is the agent's wake-up. */
 export type WakeupSlot = "sleep";
 
-/** Something waiting for the agent: a queued message, notification or reminder. */
+/** The user's answer to a tool call waiting for their permission. */
+export interface Decision {
+  tool_call_id: string;
+  allowed: boolean;
+}
+
+/** Something waiting for the agent: a queued message, notification or
+ *  reminder, a wait for an event (`event` set, with `event_key` saying
+ *  which one if the event has a key), or a decision the server
+ *  hasn't applied yet (`kind: "approval"`). */
 export interface PendingItem {
   id: string;
   kind: InboxKind;
@@ -56,12 +65,24 @@ export interface PendingItem {
   run_at: string | null;
   created_at: string;
   slot: WakeupSlot | null;
+  event: string | null;
+  event_key: string | null;
+  decision: Decision | null;
+}
+
+/** A tool call that waits, unrun, for the user to allow or deny it. */
+export interface AwaitingApproval {
+  tool_call_id: string;
+  /** What the call will do, for the user, e.g. "Run shell command: rm -rf build". */
+  description: string;
 }
 
 /** GET /sessions/{id}/messages */
 export interface SessionState {
   messages: Message[];
   pending: PendingItem[];
+  /** Oldest first. A call stays here until it is decided. */
+  awaiting_approval: AwaitingApproval[];
   running: boolean;
   /** Pass as `after` to the events stream to get what happens from here on. */
   seq: number;
@@ -92,6 +113,9 @@ export type SessionEvent =
         content: string | ContentPart[];
         run_at: string | null;
         slot: WakeupSlot | null;
+        event: string | null;
+        event_key: string | null;
+        decision: Decision | null;
       }
     >
   | EventOf<"item.cancelled", { item_id: string }>
@@ -109,4 +133,5 @@ export type SessionEvent =
    * user role it carries.
    */
   | EventOf<"user_parts", { message: Message }>
+  | EventOf<"approval.requested", AwaitingApproval>
   | EventOf<"run.ended", { status: RunEndStatus; usage: Usage; error?: string }>;

@@ -6,6 +6,7 @@ import pytest
 
 from minimal_agent.llm.types import ImagePart, ImageUrl, Role, TextPart
 from minimal_agent.sessions import (
+    Decision,
     FolderInUseError,
     InboxItem,
     InboxKind,
@@ -367,3 +368,170 @@ def test_only_reminders_take_a_slot():
 def test_run_at_must_be_timezone_aware():
     with pytest.raises(ValueError, match="timezone-aware"):
         user("hi", run_at=utc_now().replace(tzinfo=None))
+
+
+def waiting(event: str, session_id: str = "s1", **kwargs) -> InboxItem:
+    return InboxItem(
+        session_id=session_id,
+        kind=InboxKind.NOTIFICATION,
+        content=kwargs.pop("content", ""),
+        event=event,
+        **kwargs,
+    )
+
+
+async def test_an_item_waiting_for_an_event_is_not_due(inbox):
+    await inbox.put(waiting("ci.finished"))
+
+    assert await inbox.claim("s1") is None
+
+
+async def test_publish_makes_the_waiting_items_due_with_the_text(inbox):
+    first, _ = await inbox.put(waiting("ci.finished", "s1"))
+    second, _ = await inbox.put(waiting("ci.finished", "s2"))
+    await inbox.put(waiting("pr.merged", "s3"))
+
+    published = await inbox.publish("ci.finished", "run 42 passed")
+
+    assert sorted(i.id for i in published) == sorted([first, second])
+    claim = await inbox.claim("s1")
+    assert [(i.id, i.content, i.event) for i in claim.items] == [
+        (first, "ci.finished: run 42 passed", None)
+    ]
+    assert await inbox.claim("s3") is None
+
+
+async def test_a_wait_with_a_limit_is_due_then(inbox):
+    soon = utc_now() + timedelta(milliseconds=50)
+    await inbox.put(waiting("ci.finished", content="no CI", run_at=soon))
+    assert await inbox.claim("s1") is None
+
+    await asyncio.sleep(0.06)
+
+    [item] = (await inbox.claim("s1")).items
+    assert item.content == "no CI"
+
+
+async def test_publishing_a_wait_with_a_limit_makes_it_due_now(inbox):
+    later = utc_now() + timedelta(hours=1)
+    await inbox.put(waiting("ci.finished", content="no CI", run_at=later))
+
+    await inbox.publish("ci.finished", "run 42 passed")
+
+    [item] = (await inbox.claim("s1")).items
+    assert item.content == "ci.finished: run 42 passed"
+
+
+async def test_publish_with_a_key_makes_only_that_wait_due(inbox):
+    mine, _ = await inbox.put(waiting("ci.finished", event_key="a1b2c3d"))
+    await inbox.put(waiting("ci.finished", event_key="e4f5a6b"))
+    await inbox.put(waiting("ci.finished"))
+
+    [published] = await inbox.publish("ci.finished", "passed", "a1b2c3d")
+
+    assert (published.id, published.content, published.event_key) == (
+        mine,
+        "ci.finished (a1b2c3d): passed",
+        None,
+    )
+    assert {(i.event, i.event_key) for i in await inbox.pending("s1")} == {
+        (None, None),
+        ("ci.finished", "e4f5a6b"),
+        ("ci.finished", None),
+    }
+
+
+async def test_publish_without_a_key_makes_only_the_wait_without_one_due(inbox):
+    await inbox.put(waiting("ci.finished", event_key="a1b2c3d"))
+    plain, _ = await inbox.put(waiting("ci.finished"))
+
+    [published] = await inbox.publish("ci.finished", "passed")
+
+    assert published.id == plain
+    assert {(i.event, i.event_key) for i in await inbox.pending("s1")} == {
+        (None, None),
+        ("ci.finished", "a1b2c3d"),
+    }
+
+
+async def test_waits_for_the_same_event_with_other_keys_are_kept(inbox):
+    await inbox.put(waiting("ci.finished", event_key="a1b2c3d", content="old"))
+    await inbox.put(waiting("ci.finished", event_key="e4f5a6b"))
+    await inbox.put(waiting("ci.finished", event_key="a1b2c3d", content="new"))
+
+    pending = await inbox.pending("s1")
+
+    assert {(i.event_key, i.content) for i in pending} == {
+        ("e4f5a6b", ""),
+        ("a1b2c3d", "new"),
+    }
+
+
+async def test_cancel_wait_cancels_only_the_wait_with_that_key(inbox):
+    await inbox.put(waiting("ci.finished", event_key="a1b2c3d"))
+    await inbox.put(waiting("ci.finished", event_key="e4f5a6b"))
+
+    cancelled = await inbox.cancel_wait("s1", "ci.finished", "a1b2c3d")
+
+    assert cancelled.event_key == "a1b2c3d"
+    assert [i.event_key for i in await inbox.pending("s1")] == ["e4f5a6b"]
+    assert await inbox.cancel_wait("s1", "ci.finished") is None
+
+
+async def test_a_wait_for_the_same_event_replaces_the_old_one(inbox):
+    await inbox.put(waiting("ci.finished", content="old"))
+    await inbox.put(waiting("pr.merged"))
+    newer, _ = await inbox.put(waiting("ci.finished", content="new"))
+
+    pending = await inbox.pending("s1")
+
+    assert {(i.event, i.content) for i in pending} == {
+        ("ci.finished", "new"),
+        ("pr.merged", ""),
+    }
+    assert newer in [i.id for i in pending]
+
+
+async def test_cancel_wait_cancels_the_wait_for_that_event(inbox):
+    item_id, _ = await inbox.put(waiting("ci.finished"))
+
+    cancelled = await inbox.cancel_wait("s1", "ci.finished")
+
+    assert cancelled.id == item_id
+    assert await inbox.pending("s1") == []
+    assert await inbox.cancel_wait("s1", "ci.finished") is None
+    assert await inbox.publish("ci.finished", "run 42 passed") == []
+
+
+async def test_a_published_item_survives_a_restart(tmp_path):
+    inbox = LocalInbox(base_dir=tmp_path)
+    await inbox.put(waiting("ci.finished"))
+    await inbox.publish("ci.finished", "run 42 passed")
+    inbox.close()
+
+    reopened = LocalInbox(base_dir=tmp_path)
+    try:
+        [item] = (await reopened.claim("s1")).items
+        assert item.content == "ci.finished: run 42 passed"
+    finally:
+        reopened.close()
+
+
+def test_only_notifications_wait_for_an_event():
+    with pytest.raises(ValueError, match="NOTIFICATION"):
+        InboxItem(session_id="s1", kind=InboxKind.REMINDER, content="x", event="e")
+
+
+def test_an_event_key_needs_an_event():
+    with pytest.raises(ValueError, match="event_key"):
+        InboxItem(
+            session_id="s1", kind=InboxKind.NOTIFICATION, content="", event_key="k"
+        )
+
+
+def test_approval_items_and_only_they_take_a_decision():
+    decision = Decision(tool_call_id="call_1", allowed=True)
+    with pytest.raises(ValueError, match="decision"):
+        InboxItem(session_id="s1", kind=InboxKind.APPROVAL, content="")
+    with pytest.raises(ValueError, match="decision"):
+        InboxItem(session_id="s1", kind=InboxKind.USER, content="x", decision=decision)

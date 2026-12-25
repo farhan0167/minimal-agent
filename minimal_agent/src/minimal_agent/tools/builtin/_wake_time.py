@@ -47,6 +47,35 @@ def wake_time_error(
     return None
 
 
+def time_limit_error(
+    until: datetime | None,
+    seconds: int | None,
+    plan: str | None,
+    now: datetime,
+    *,
+    plan_field: str,
+    runs_out: str,
+) -> str | None:
+    """For a wait with an optional limit, given as wait_until or
+    wait_seconds, and a plan for when it runs out: why these can't be used,
+    or None. runs_out says when the plan applies, e.g. "no reply comes"."""
+    if until is not None and seconds is not None:
+        return "Give wait_until or wait_seconds, not both. Set the other to null."
+    has_limit = until is not None or seconds is not None
+    if has_limit and plan is None:
+        return f"Say in {plan_field} what you'll do if {runs_out}."
+    if not has_limit and plan is not None:
+        return (
+            f"{plan_field} needs wait_until or wait_seconds. Set it to null "
+            "to wait as long as it takes."
+        )
+    if not has_limit:
+        return None
+    return wake_time_error(
+        until, seconds, now, until_field="wait_until", seconds_field="wait_seconds"
+    )
+
+
 def forgive_near_misses(value):
     """For a before-validator: read "" and 0 as not given, and drop quotes
     a model put around a time."""

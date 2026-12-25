@@ -22,6 +22,7 @@ class SessionEventType(StrEnum):
     ASSISTANT = "assistant"
     TOOL_RESULT = "tool_result"
     USER_PARTS = "user_parts"
+    APPROVAL_REQUESTED = "approval.requested"
     RUN_ENDED = "run.ended"
 
 
@@ -104,7 +105,18 @@ class MemoryFeed:
 async def publish_queued(feed: SessionFeed, item_id: str, item: InboxItem) -> None:
     data = {
         "item_id": item_id,
-        **item.model_dump(mode="json", include={"kind", "content", "run_at", "slot"}),
+        **item.model_dump(
+            mode="json",
+            include={
+                "kind",
+                "content",
+                "run_at",
+                "slot",
+                "event",
+                "event_key",
+                "decision",
+            },
+        ),
     }
     await feed.publish(item.session_id, SessionEventType.ITEM_QUEUED, data)
 

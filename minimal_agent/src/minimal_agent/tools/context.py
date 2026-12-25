@@ -12,13 +12,33 @@ The rule the two carriers encode:
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import TYPE_CHECKING, Optional
+
+from ..llm.types import ToolCall
 
 if TYPE_CHECKING:
     from ..agent.view import SessionView
 
-# Signature: (tool_name, description_of_what_it_wants_to_do) → allowed?
-PermissionCallback = Callable[[str, str], Awaitable[bool]]
+
+class Permission(StrEnum):
+    ALLOW = "allow"
+    DENY = "deny"
+    PENDING = "pending"
+    """Not decided yet: the call isn't run and the run pauses after the
+    batch, until the host applies the decision."""
+
+
+@dataclass(frozen=True)
+class PermissionRequest:
+    """A tool call that needs the user's permission. description is the
+    tool's permission_description(), for showing to the user."""
+
+    tool_call: ToolCall
+    description: str
+
+
+PermissionCallback = Callable[[PermissionRequest], Awaitable[Permission]]
 
 # Signature: (question, options, multiple) → the user's answer; with
 # multiple, the picked options joined by ", ". For hosts where the user is

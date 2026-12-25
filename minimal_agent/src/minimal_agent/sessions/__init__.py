@@ -1,11 +1,13 @@
 """Hosting agents: an inbox of work per session, workers that run it, and a
 feed of what each agent does."""
 
+from .approvals import ApprovalNotFoundError
 from .client import SessionBusyError, SessionClient, SessionState
 from .feed import MemoryFeed, SessionEvent, SessionEventType, SessionFeed
 from .inbox import Inbox, StopRequests
 from .items import (
     Claim,
+    Decision,
     InboxItem,
     InboxKind,
     ItemStatus,
@@ -20,7 +22,9 @@ from .wakeup import InboxWakeup
 from .worker import Worker
 
 __all__ = [
+    "ApprovalNotFoundError",
     "Claim",
+    "Decision",
     "FolderInUseError",
     "Inbox",
     "InboxItem",

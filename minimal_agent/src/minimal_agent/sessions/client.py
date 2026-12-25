@@ -7,9 +7,11 @@ from datetime import datetime
 
 from ..agent import Agent
 from ..llm.types import ContentPart, Message, ReasoningEffort
+from ..tools import PermissionRequest
+from .approvals import ApprovalNotFoundError, awaiting_approval
 from .feed import SessionEvent, SessionFeed, publish_cancelled, publish_queued
 from .inbox import Inbox
-from .items import InboxItem, InboxKind, PendingItem
+from .items import Decision, InboxItem, InboxKind, PendingItem
 from .owners import create_session, find_owner
 from .wakeup import InboxWakeup
 
@@ -25,6 +27,7 @@ class SessionState:
 
     transcript: list[Message]
     pending: list[PendingItem]
+    awaiting_approval: list[PermissionRequest]
     running: bool
     seq: int
 
@@ -92,11 +95,42 @@ class SessionClient:
             session_id, InboxKind.REMINDER, text, dedupe_key, run_at=at
         )
 
+    async def publish(self, event: str, text: str, key: str | None = None) -> list[str]:
+        """Something happened that agents may be waiting for, such as
+        "ci.finished" with key "a1b2c3d", the commit sha. Every session
+        waiting for this event and key gets "<event> (<key>): <text>" as a
+        notification, or "<event>: <text>" without a key, and stops waiting.
+        Returns their ids. Sessions that aren't waiting are not told."""
+        items = await self.inbox.publish(event, text, key)
+        for item in items:
+            await publish_queued(self.feed, item.id, item)
+        return [item.session_id for item in items]
+
+    async def awaiting_approval(self, session_id: str) -> list[PermissionRequest]:
+        """Tool calls waiting for the user's permission, oldest first. A
+        call stays here until approve() or deny(), even if the agent has
+        moved on."""
+        agent = find_owner(self.agents, session_id)
+        return await self._awaiting_approval(agent, session_id)
+
+    async def approve(self, session_id: str, tool_call_id: str) -> str:
+        """Allow a call that is waiting for permission. The worker runs it,
+        then the agent carries on with its result. Raises
+        ApprovalNotFoundError if the call isn't waiting."""
+        return await self._decide(session_id, tool_call_id, allowed=True)
+
+    async def deny(self, session_id: str, tool_call_id: str) -> str:
+        """Refuse a call that is waiting for permission. The agent is told,
+        and carries on. Raises ApprovalNotFoundError if the call isn't
+        waiting."""
+        return await self._decide(session_id, tool_call_id, allowed=False)
+
     async def stop(self, session_id: str) -> None:
         """End the current run once its running tool calls finish, and
-        cancel the wake-ups the agent booked: its sleep and the timeout of
-        a question it asked. Queued messages, notifications and remind()
-        reminders stay queued."""
+        cancel what the agent booked to carry on later: its sleep, the
+        timeout of a question it asked and its waits for events. Queued
+        messages, notifications and remind() reminders stay queued, and
+        calls waiting for permission keep waiting."""
         find_owner(self.agents, session_id)
         await self.inbox.request_stop(session_id)
         await InboxWakeup(self.inbox, self.feed, session_id).cancel_all()
@@ -122,12 +156,13 @@ class SessionClient:
         return agent.session_manager.read_messages(session_id)
 
     async def state(self, session_id: str) -> SessionState:
-        """The transcript, what's pending, whether the agent is running, and
-        the feed's seq, read together."""
+        """The transcript, what's pending, the calls awaiting approval,
+        whether the agent is running, and the feed's seq, read together."""
         agent = find_owner(self.agents, session_id)
         return SessionState(
             transcript=agent.session_manager.read_messages(session_id),
             pending=[i.to_pending() for i in await self.inbox.pending(session_id)],
+            awaiting_approval=await self._awaiting_approval(agent, session_id),
             running=await self.inbox.is_running(session_id),
             seq=await self.feed.last_seq(session_id),
         )
@@ -147,6 +182,41 @@ class SessionClient:
         `after`, then waits for new ones. Never ends on its own."""
         find_owner(self.agents, session_id)
         return self.feed.watch(session_id, after=after)
+
+    async def _awaiting_approval(
+        self, agent: Agent, session_id: str
+    ) -> list[PermissionRequest]:
+        """awaiting_approval() of the transcript, less the calls already
+        decided whose decision the worker hasn't applied yet."""
+        decided = {
+            item.decision.tool_call_id
+            for item in await self.inbox.pending(session_id)
+            if item.decision is not None
+        }
+        messages = agent.session_manager.read_messages(session_id)
+        return [
+            request
+            for request in awaiting_approval(agent, messages)
+            if request.tool_call.id not in decided
+        ]
+
+    async def _decide(self, session_id: str, tool_call_id: str, allowed: bool) -> str:
+        waiting = await self.awaiting_approval(session_id)
+        if not any(r.tool_call.id == tool_call_id for r in waiting):
+            raise ApprovalNotFoundError(
+                f"no call {tool_call_id} is waiting for approval in {session_id}"
+            )
+        item = InboxItem(
+            session_id=session_id,
+            kind=InboxKind.APPROVAL,
+            content="",
+            decision=Decision(tool_call_id=tool_call_id, allowed=allowed),
+            dedupe_key=f"approval:{session_id}:{tool_call_id}",
+        )
+        item_id, stored = await self.inbox.put(item)
+        if stored:
+            await publish_queued(self.feed, item_id, item)
+        return item_id
 
     async def _put(
         self,

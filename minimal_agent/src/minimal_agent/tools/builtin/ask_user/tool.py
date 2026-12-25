@@ -4,7 +4,7 @@ from ....agent.wakeup import WakeupSlot
 from ...base import BaseTool
 from ...context import ToolContext
 from ...results import ValidationErr, ValidationOk, ValidationResult
-from .._wake_time import utc_now, wake_time, wake_time_error
+from .._wake_time import time_limit_error, utc_now, wake_time
 from .schema import MAX_OPTIONS, AskUserInput
 
 ASKED = "Asked. The reply comes as the user's next message."
@@ -30,26 +30,13 @@ class AskUser(BaseTool[AskUserInput, str]):
             return ValidationErr(
                 "multiple needs at least 2 options. Set it to false to ask one."
             )
-        if args.wait_until is not None and args.wait_seconds is not None:
-            return ValidationErr(
-                "Give wait_until or wait_seconds, not both. Set the other to null."
-            )
-        has_limit = args.wait_until is not None or args.wait_seconds is not None
-        if has_limit and args.if_no_reply is None:
-            return ValidationErr("Say in if_no_reply what you'll do if no reply comes.")
-        if not has_limit and args.if_no_reply is not None:
-            return ValidationErr(
-                "if_no_reply needs wait_until or wait_seconds. Set it to null "
-                "to wait as long as it takes."
-            )
-        if not has_limit:
-            return ValidationOk()
-        error = wake_time_error(
+        error = time_limit_error(
             args.wait_until,
             args.wait_seconds,
+            args.if_no_reply,
             utc_now(),
-            until_field="wait_until",
-            seconds_field="wait_seconds",
+            plan_field="if_no_reply",
+            runs_out="no reply comes",
         )
         return ValidationErr(error) if error else ValidationOk()
 

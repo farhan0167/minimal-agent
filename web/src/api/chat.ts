@@ -76,7 +76,23 @@ export async function stopSession(sessionId: string): Promise<void> {
   await apiFetch(`/sessions/${sessionId}/stop`, { method: "POST" });
 }
 
-/** Take back a queued message before the agent sees it. */
+/** Take back a queued message, or a wait for an event, before the agent
+ *  sees it. */
 export async function cancelItem(sessionId: string, itemId: string): Promise<void> {
   await apiFetch(`/sessions/${sessionId}/items/${itemId}`, { method: "DELETE" });
+}
+
+/** Allow or deny a tool call waiting for the user's permission. If allowed,
+ *  the server runs it; either way the agent then carries on. Throws an
+ *  ApiError with status 404 if the call isn't waiting (already decided). */
+export async function decideApproval(
+  sessionId: string,
+  toolCallId: string,
+  allowed: boolean,
+): Promise<void> {
+  await apiFetch(`/sessions/${sessionId}/approvals/${toolCallId}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ allowed }),
+  });
 }

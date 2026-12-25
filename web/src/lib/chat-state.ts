@@ -36,11 +36,32 @@ export interface Wakeup {
   note: string;
 }
 
+/** A wait the agent booked with wait_for. It carries on when the host
+ *  publishes the event with this key (null: without one), or at `until` if
+ *  that is set. */
+export interface EventWait {
+  id: string;
+  event: string;
+  key: string | null;
+  until: string | null;
+}
+
+/** A tool call that waited for the user's permission. `allowed` is null
+ *  while it waits; once decided it stays here, and the approval message in
+ *  the transcript (lib/harness.ts) then has the outcome. */
+export interface Approval {
+  toolCallId: string;
+  description: string;
+  allowed: boolean | null;
+}
+
 export interface ChatState {
   /** The saved transcript, in the server's order. */
   messages: Message[];
   queue: QueuedMessage[];
   wakeup: Wakeup | null;
+  waits: EventWait[];
+  approvals: Approval[];
   running: boolean;
   draft: Draft;
   /** Why the last run or send failed, until the next run starts. */
@@ -50,7 +71,9 @@ export interface ChatState {
 export type ChatAction =
   | { type: "loaded"; state: SessionState }
   | { type: "event"; event: SessionEvent }
-  | { type: "send_failed"; error: string };
+  | { type: "send_failed"; error: string }
+  | { type: "approval_decided"; toolCallId: string; allowed: boolean }
+  | { type: "approval_failed"; toolCallId: string; error: string };
 
 const EMPTY_DRAFT: Draft = { text: "", reasoning: "", toolCalls: {} };
 
@@ -58,6 +81,8 @@ export const INITIAL_CHAT_STATE: ChatState = {
   messages: [],
   queue: [],
   wakeup: null,
+  waits: [],
+  approvals: [],
   running: false,
   draft: EMPTY_DRAFT,
   error: null,
@@ -77,12 +102,53 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           .filter((item) => item.kind === "user")
           .map((item) => ({ id: item.id, prompt: promptText(item.content) })),
         wakeup: findWakeup(action.state.pending),
+        waits: action.state.pending.flatMap((item) =>
+          item.event
+            ? [
+                {
+                  id: item.id,
+                  event: item.event,
+                  key: item.event_key,
+                  until: item.run_at,
+                },
+              ]
+            : [],
+        ),
+        approvals: [
+          ...action.state.awaiting_approval.map((call) => ({
+            toolCallId: call.tool_call_id,
+            description: call.description,
+            allowed: null,
+          })),
+          ...action.state.pending.flatMap((item) =>
+            item.decision
+              ? [
+                  {
+                    toolCallId: item.decision.tool_call_id,
+                    description: "",
+                    allowed: item.decision.allowed,
+                  },
+                ]
+              : [],
+          ),
+        ],
         running: action.state.running,
         draft: EMPTY_DRAFT,
         error: null,
       };
     case "send_failed":
       return { ...state, error: action.error };
+    case "approval_decided":
+      return {
+        ...state,
+        approvals: withDecision(state.approvals, action.toolCallId, action.allowed),
+      };
+    case "approval_failed":
+      return {
+        ...state,
+        approvals: withDecision(state.approvals, action.toolCallId, null),
+        error: action.error,
+      };
     case "event":
       return applyEvent(state, action.event);
   }
@@ -91,7 +157,31 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 function applyEvent(state: ChatState, event: SessionEvent): ChatState {
   switch (event.type) {
     case "item.queued": {
-      const { item_id, kind, content, run_at, slot } = event.data;
+      const { item_id, kind, content, run_at, slot, decision } = event.data;
+      const { event: eventName, event_key: key } = event.data;
+      if (decision) {
+        return {
+          ...state,
+          approvals: withDecision(
+            state.approvals,
+            decision.tool_call_id,
+            decision.allowed,
+          ),
+        };
+      }
+      if (eventName) {
+        const others = state.waits.filter(
+          (wait) =>
+            !(wait.event === eventName && wait.key === key) && wait.id !== item_id,
+        );
+        return {
+          ...state,
+          waits: [...others, { id: item_id, event: eventName, key, until: run_at }],
+        };
+      }
+      if (state.waits.some((wait) => wait.id === item_id)) {
+        return { ...state, waits: without(state.waits, [item_id]) };
+      }
       if (slot === "sleep" && run_at && typeof content === "string") {
         return { ...state, wakeup: { id: item_id, at: run_at, note: content } };
       }
@@ -108,12 +198,14 @@ function applyEvent(state: ChatState, event: SessionEvent): ChatState {
         ...state,
         queue: without(state.queue, [event.data.item_id]),
         wakeup: unlessGone(state.wakeup, [event.data.item_id]),
+        waits: without(state.waits, [event.data.item_id]),
       };
     case "item.failed":
       return {
         ...state,
         queue: without(state.queue, event.data.item_ids),
         wakeup: unlessGone(state.wakeup, event.data.item_ids),
+        waits: without(state.waits, event.data.item_ids),
         error: event.data.error,
       };
     case "item.delivered":
@@ -121,8 +213,20 @@ function applyEvent(state: ChatState, event: SessionEvent): ChatState {
         ...state,
         queue: without(state.queue, [event.data.item_id]),
         wakeup: unlessGone(state.wakeup, [event.data.item_id]),
+        waits: without(state.waits, [event.data.item_id]),
         messages: [...state.messages, event.data.message],
       };
+    case "approval.requested": {
+      const { tool_call_id, description } = event.data;
+      if (state.approvals.some((a) => a.toolCallId === tool_call_id)) return state;
+      return {
+        ...state,
+        approvals: [
+          ...state.approvals,
+          { toolCallId: tool_call_id, description, allowed: null },
+        ],
+      };
+    }
     case "run.started":
       return { ...state, running: true, draft: EMPTY_DRAFT, error: null };
     case "reasoning":
@@ -175,8 +279,19 @@ function applyEvent(state: ChatState, event: SessionEvent): ChatState {
   }
 }
 
-function without(queue: QueuedMessage[], ids: string[]): QueuedMessage[] {
-  return queue.filter((q) => !ids.includes(q.id));
+function without<T extends { id: string }>(items: T[], ids: string[]): T[] {
+  return items.filter((item) => !ids.includes(item.id));
+}
+
+function withDecision(
+  approvals: Approval[],
+  toolCallId: string,
+  allowed: boolean | null,
+): Approval[] {
+  if (!approvals.some((a) => a.toolCallId === toolCallId)) {
+    return [...approvals, { toolCallId, description: "", allowed }];
+  }
+  return approvals.map((a) => (a.toolCallId === toolCallId ? { ...a, allowed } : a));
 }
 
 function unlessGone(wakeup: Wakeup | null, ids: string[]): Wakeup | null {

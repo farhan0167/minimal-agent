@@ -9,6 +9,7 @@ from contextlib import aclosing
 from ..agent import INTERRUPTED_RESPONSE_MARKER, Agent, Session
 from ..events import RunEndStatus
 from ..llm.types import Message, Role, StreamChunk, Usage
+from .approvals import apply_decision, ask_later
 from .feed import SessionEventType, SessionFeed
 from .inbox import Inbox
 from .items import Claim, InboxKind, StoredItem
@@ -79,16 +80,26 @@ class Worker:
         agent, session = await open_session(
             self.agents, claim.session_id, wakeup=wakeup
         )
-        await self.add_to_transcript(claim, session)
+        await self.add_to_transcript(claim, agent, session)
         if needs_reply(session):
             await self.run_agent(claim, agent, session)
 
-    async def add_to_transcript(self, claim: Claim, session: Session) -> None:
+    async def add_to_transcript(
+        self, claim: Claim, agent: Agent, session: Session
+    ) -> None:
+        """Each item becomes a message. An APPROVAL item is applied first:
+        if it allowed a waiting call, the call runs here and the message has
+        its result. One for a call that isn't waiting adds nothing."""
         for item in claim.undelivered():
-            message = item.to_message()
-            session.context.add(message)
+            if item.kind == InboxKind.APPROVAL:
+                message = await apply_decision(item.decision, agent, session)
+            else:
+                message = item.to_message()
+            if message is not None:
+                session.context.add(message)
             await self.inbox.mark_delivered(claim, [item])
-            await publish_delivered(self.feed, claim, item, message)
+            if message is not None:
+                await publish_delivered(self.feed, claim, item, message)
 
     async def run_agent(self, claim: Claim, agent: Agent, session: Session) -> None:
         """Agent errors end the run with status error. They are not retried:
@@ -102,7 +113,8 @@ class Worker:
 
         A run a tool suspends ends with status suspended; the item that
         resumes the session, such as the wake-up or the user's reply,
-        starts the next one."""
+        starts the next one. So does a call that needs the user's
+        permission: it waits, unrun, for client.approve() or deny()."""
         session_id = claim.session_id
         queue = InboxQueue(self.inbox, claim, self.feed)
         suspend = asyncio.Event()
@@ -125,6 +137,7 @@ class Worker:
                     session.context,
                     stream=True,
                     on_usage=add_usage,
+                    permission_callback=ask_later(self.feed, claim),
                     queue=queue,
                     stop=stop,
                     suspend=suspend,

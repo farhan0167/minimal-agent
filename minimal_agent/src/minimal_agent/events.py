@@ -62,6 +62,7 @@ class ToolStatus(StrEnum):
     VALIDATION_FAILED = "validation_failed"
     PERMISSION_ERROR = "permission_error"
     DENIED = "denied"
+    PENDING = "pending"  # waiting for the user's permission; not run yet
     ERROR = "error"
 
 

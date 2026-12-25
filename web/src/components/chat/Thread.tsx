@@ -1,10 +1,11 @@
 import { AuiIf, ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowDownIcon } from "lucide-react";
 import type { ReasoningState } from "../../hooks/use-chat-runtime";
-import type { Wakeup } from "../../lib/chat-state";
+import type { EventWait, Wakeup } from "../../lib/chat-state";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
 import { AssistantMessage } from "./AssistantMessage";
+import { HarnessMessage } from "./HarnessMessage";
 import { UserMessage } from "./UserMessage";
 import { Composer } from "./Composer";
 
@@ -15,6 +16,9 @@ interface ThreadProps {
   /** The agent's booked wake-up, shown in the composer with a Cancel. */
   wakeup: Wakeup | null;
   onCancelWakeup: () => void;
+  /** The events the agent waits for, each shown with a Cancel. */
+  waits: EventWait[];
+  onCancelWait: (itemId: string) => void;
 }
 
 /**
@@ -29,6 +33,8 @@ export function Thread({
   onReasoningChange,
   wakeup,
   onCancelWakeup,
+  waits,
+  onCancelWait,
 }: ThreadProps) {
   return (
     <ThreadPrimitive.Root className="chat-thread flex h-full flex-col bg-app-bg">
@@ -43,7 +49,13 @@ export function Thread({
           </AuiIf>
           <ThreadPrimitive.Messages>
             {({ message }) =>
-              message.role === "user" ? <UserMessage /> : <AssistantMessage />
+              message.role === "user" ? (
+                <UserMessage />
+              ) : message.role === "system" ? (
+                <HarnessMessage />
+              ) : (
+                <AssistantMessage />
+              )
             }
           </ThreadPrimitive.Messages>
         </div>
@@ -63,6 +75,8 @@ export function Thread({
               onReasoningChange={onReasoningChange}
               wakeup={wakeup}
               onCancelWakeup={onCancelWakeup}
+              waits={waits}
+              onCancelWait={onCancelWait}
             />
           </div>
         </ThreadPrimitive.ViewportFooter>

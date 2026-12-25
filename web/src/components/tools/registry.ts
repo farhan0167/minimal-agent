@@ -8,6 +8,7 @@ import { RunShellRenderer } from "./renderers/RunShell";
 import { SearchRenderer } from "./renderers/Search";
 import { WebSearchRenderer } from "./renderers/WebSearch";
 import { WebExtractRenderer } from "./renderers/WebExtract";
+import { WaitForRenderer } from "./renderers/WaitFor";
 
 /**
  * Tool name → dedicated renderer. Tools not listed here fall back to the
@@ -25,4 +26,5 @@ export const TOOL_RENDERERS: Record<string, FC<ToolRenderProps>> = {
   glob: SearchRenderer,
   web_search: WebSearchRenderer,
   web_extract: WebExtractRenderer,
+  wait_for: WaitForRenderer,
 };

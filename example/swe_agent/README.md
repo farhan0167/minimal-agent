@@ -1,9 +1,11 @@
 # SWE Agent
 
 A software-engineer agent served in the browser: file read/write/edit, shell,
+background jobs (a build or test run it hears back from when it ends),
 search, web, sub-agent spawning, sleep (wait on CI or a deploy, then carry
 on by itself) and ask_user (ask you and wait for the answer) — the full
-toolset. The whole thing is
+toolset. Commands that change things, and file writes and edits, wait for
+you to click Allow. The whole thing is
 [main.py](main.py).
 
 ## Run it

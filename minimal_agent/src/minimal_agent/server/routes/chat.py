@@ -16,11 +16,22 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sse_starlette.sse import EventSourceResponse
 
 from ...llm.types import ContentPart, ImagePart, ImageUrl, TextPart
-from ...sessions import SessionClient, SessionEvent, SessionNotFoundError
+from ...sessions import (
+    ApprovalNotFoundError,
+    SessionClient,
+    SessionEvent,
+    SessionNotFoundError,
+)
+from ...sessions.approvals import approval_data
 from ..deps import get_client
 from ..schemas import (
     AttachmentContent,
+    AwaitingApproval,
+    DecideRequest,
+    DecideResponse,
     MessageResponse,
+    PublishRequest,
+    PublishResponse,
     SendMessageRequest,
     SendMessageResponse,
     SessionStateResponse,
@@ -119,6 +130,9 @@ async def session_state_route(
             MessageResponse(**m.model_dump(exclude_none=True)) for m in state.transcript
         ],
         pending=state.pending,
+        awaiting_approval=[
+            AwaitingApproval(**approval_data(r)) for r in state.awaiting_approval
+        ],
         running=state.running,
         seq=state.seq,
     )
@@ -190,3 +204,41 @@ async def cancel_item_route(
         raise HTTPException(status_code=404, detail="No pending item with this id")
     await client.cancel(item_id)
     return Response(status_code=204)
+
+
+@router.post(
+    "/{session_id}/approvals/{tool_call_id}",
+    status_code=202,
+    response_model=DecideResponse,
+)
+async def decide_route(
+    session_id: str,
+    tool_call_id: str,
+    req: DecideRequest,
+    client: SessionClient = Depends(get_client),
+):
+    """Allow or deny a tool call waiting for permission. If allowed, the
+    call runs; either way the agent then carries on."""
+    decide = client.approve if req.allowed else client.deny
+    try:
+        item_id = await decide(session_id, tool_call_id)
+    except SessionNotFoundError as e:
+        raise _not_found() from e
+    except ApprovalNotFoundError as e:
+        raise HTTPException(
+            status_code=404, detail="No call with this id is waiting for approval"
+        ) from e
+    return DecideResponse(item_id=item_id)
+
+
+events_router = APIRouter(tags=["chat"])
+
+
+@events_router.post("/events", response_model=PublishResponse)
+async def publish_route(
+    req: PublishRequest, client: SessionClient = Depends(get_client)
+):
+    """Something happened: every session waiting for this event and key is
+    woken with the text."""
+    session_ids = await client.publish(req.event, req.text, req.key)
+    return PublishResponse(session_ids=session_ids)

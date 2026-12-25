@@ -78,6 +78,10 @@ class LocalInbox:
             replaces = WakeupSlot.REPLY_TIMEOUT
         if replaces and (old := self._in_slot(item.session_id, replaces)):
             self._cancel(item.session_id, old)
+        if item.event and (
+            old := self._waiting(item.session_id, item.event, item.event_key)
+        ):
+            self._cancel(item.session_id, old)
         stored = StoredItem(**dict(item))
         self._items.setdefault(item.session_id, []).append(stored)
         self._save(item.session_id)
@@ -95,6 +99,35 @@ class LocalInbox:
 
     async def cancel_slot(self, session_id: str, slot: WakeupSlot) -> StoredItem | None:
         item = self._in_slot(session_id, slot)
+        if item is None:
+            return None
+        self._cancel(session_id, item)
+        self._save(session_id)
+        return item
+
+    async def publish(
+        self, event: str, text: str, key: str | None = None
+    ) -> list[StoredItem]:
+        published = []
+        for session_id in list(self._items):
+            item = self._waiting(session_id, event, key)
+            if item is None:
+                continue
+            named = event if key is None else f"{event} ({key})"
+            item.content = f"{named}: {text}"
+            item.event = None
+            item.event_key = None
+            item.run_at = None
+            self._save(session_id)
+            published.append(item)
+        if published:
+            self.ring()
+        return published
+
+    async def cancel_wait(
+        self, session_id: str, event: str, key: str | None = None
+    ) -> StoredItem | None:
+        item = self._waiting(session_id, event, key)
         if item is None:
             return None
         self._cancel(session_id, item)
@@ -229,6 +262,20 @@ class LocalInbox:
                 i
                 for i in self._items.get(session_id, [])
                 if i.status == ItemStatus.PENDING and i.slot == slot
+            ),
+            None,
+        )
+
+    def _waiting(
+        self, session_id: str, event: str, key: str | None
+    ) -> StoredItem | None:
+        return next(
+            (
+                i
+                for i in self._items.get(session_id, [])
+                if i.status == ItemStatus.PENDING
+                and i.event == event
+                and i.event_key == key
             ),
             None,
         )

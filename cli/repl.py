@@ -9,6 +9,7 @@ from rich.spinner import Spinner
 
 from minimal_agent.agent import Agent, Session
 from minimal_agent.llm.types import Message, Role, StreamChunk
+from minimal_agent.tools import Permission, PermissionRequest
 
 import render
 
@@ -81,8 +82,13 @@ async def run_loop(agent: Agent, session: Session) -> None:
 
                 return _ask
 
-            _ask_permission = _with_spinner_paused(render.prompt_permission)
+            _confirm = _with_spinner_paused(render.prompt_permission)
             _ask_user = _with_spinner_paused(render.prompt_question)
+
+            async def _ask_permission(request: PermissionRequest) -> Permission:
+                if await _confirm(request.tool_call.name, request.description):
+                    return Permission.ALLOW
+                return Permission.DENY
 
             # Usage accounting is automatic (the session subscribes to its
             # scope's totals) — no on_usage wiring needed for it.

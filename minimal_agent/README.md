@@ -219,6 +219,43 @@ A message that arrives during the final LLM call (the one with no tool calls), o
 
 A third argument, `suspend` (an `asyncio.Event`), is set by a tool rather than by you: a tool such as `sleep` sets it to pause the session, and the run ends after the batch with status `suspended`. A message from `queue` in the same batch drops the pause, and the agent answers it instead. Pass your own Event to see whether a run was suspended.
 
+### Asking before a tool runs
+
+Some calls need the user's permission first, such as `run_shell` with a command that changes things, or `write_file`. Pass `permission_callback` to `agent.run()`: it gets a `PermissionRequest` and returns a `Permission`. Without a callback, every call runs.
+
+```python
+# confirm.py
+import asyncio
+from pathlib import Path
+
+from minimal_agent import LLM, Agent, Message, Role, Settings
+from minimal_agent.tools import Permission, PermissionRequest
+from minimal_agent.tools.builtin import RunShell
+
+
+async def ask(request: PermissionRequest) -> Permission:
+    answer = await asyncio.to_thread(input, f"{request.description}. Allow? [y/N] ")
+    return Permission.ALLOW if answer.strip().lower() == "y" else Permission.DENY
+
+
+async def main() -> None:
+    settings = Settings()
+    workspace = Path.cwd()
+    llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
+    agent = Agent(llm=llm, tools=[RunShell(workspace_root=workspace)], workspace_root=workspace)
+    session = await agent.create_session()
+    session.context.add(Message(role=Role.USER, content="Delete the build folder."))
+    async for message in agent.run(session.context, permission_callback=ask):
+        print(f"{message.role}: {message.content}")
+
+
+asyncio.run(main())
+```
+
+`request.tool_call` is the whole call (`id`, `name`, `arguments`); `request.description` is the tool's own summary for the user, such as "Run shell command: rm -rf build". Return `ALLOW` to run it, `DENY` to refuse (the model is told the user rejected it), or `PENDING` to decide later: the call isn't run, its result is the `PENDING_APPROVAL` text, and the run ends after the batch with status `suspended`. A host that returns `PENDING` must apply the decision itself; `SessionClient`'s worker does (see [Approving tool calls](#approving-tool-calls)).
+
+The callback used to take `(tool_name, description)` and return a bool. A callback of that shape now fails on every call that needs permission, with a `permission error` the model sees.
+
 ## Hosting agents
 
 `agent.run()` is the right tool when your code drives one conversation itself. To host agents inside an app (a Slack bot, a web API, a batch job) use `SessionClient` instead. Your code sends messages and watches what happens; a worker runs the agents. Each session runs one turn at a time, a message sent while the agent works reaches it after its current tool calls, and queued messages and reminders survive a restart.
@@ -269,11 +306,14 @@ asyncio.run(main())
 | `send(session_id, content)` | A message from a person. Mid-run, the agent sees it after its current tool calls |
 | `notify(session_id, text)` | Something that happened outside (CI, a payment). Tagged so the model knows no person wrote it; waits for the current run |
 | `remind(session_id, text, at=)` | Delivered at a set time (timezone-aware), tagged as a reminder |
-| `stop(session_id)` | End the current run, and cancel the wake-ups the agent booked (its `sleep`, and the time limit of an `ask_user`). A reply being written is cut off and saved as interrupted; a running tool call finishes first |
+| `stop(session_id)` | End the current run, and cancel what the agent booked to carry on later: its `sleep`, the time limit of an `ask_user`, and its waits for events. A reply being written is cut off and saved as interrupted; a running tool call finishes first. Calls waiting for approval keep waiting |
+| `publish(event, text, key=)` | Something happened that agents may be waiting for (see [Waiting for an event](#waiting-for-an-event)). Returns the ids of the sessions it woke |
+| `awaiting_approval(session_id)` | Tool calls waiting for the user's permission |
+| `approve(session_id, tool_call_id)`, `deny(...)` | Decide a waiting call. Allowed, it runs; either way the agent carries on |
 | `cancel(item_id)` | Take back something queued before the agent sees it |
 | `pending(session_id)` | What's waiting, including reminders not yet due |
 | `transcript(session_id)` | The saved conversation |
-| `state(session_id)` | The transcript, what's pending, whether the agent is running, and the feed's `seq`, read together |
+| `state(session_id)` | The transcript, what's pending, the calls awaiting approval, whether the agent is running, and the feed's `seq`, read together |
 | `watch(session_id, after=)` | What the agent does, live. Replays from `after`, so a late start or a reconnect misses nothing |
 | `delete(session_id)` | Delete the transcript and everything queued. Raises `SessionBusyError` while the agent runs |
 
@@ -316,6 +356,84 @@ agents = {
 
 Where the user is right there, pass `ask_callback` to `agent.run()`: an `async (question, options, multiple) -> answer` function. `ask_user` then asks through it and gets the answer as its result, with no pause. The CLI does this. With neither a worker nor a callback, as in a sub-agent, `ask_user` returns a tool error.
 
+### Approving tool calls
+
+A hosted agent's calls that need permission wait for you. The worker runs the agent with a permission callback that returns `PENDING`: the call isn't run, and the run ends `suspended`. Nothing waits in the worker, so a call can wait for hours.
+
+```python
+for request in await client.awaiting_approval(session_id):
+    print(request.tool_call.id, request.description)
+    await client.approve(session_id, request.tool_call.id)  # or client.deny(...)
+```
+
+On `approve`, the worker runs that exact call, with the arguments you saw, and the agent gets its result as a message; on `deny`, it's told you refused. Either way it then carries on. A call can be decided once: a second decision, or one for a call that isn't waiting, raises `ApprovalNotFoundError`. The feed announces each waiting call as `approval.requested`, and the web UI shows Allow and Deny on the call. If you send a message instead, the agent answers it and the call keeps waiting.
+
+Sub-agents (`spawn_agents`) are run without a permission callback, so their calls don't wait for approval.
+
+### Waiting for an event
+
+Give a hosted agent `WaitFor` with the events your app publishes, and it can wait for one instead of checking again and again:
+
+```python
+# ci_events.py
+from pathlib import Path
+
+from fastapi import Request
+
+from minimal_agent import LLM, Agent, App, Settings
+from minimal_agent.tools.builtin import CancelWait, Event, RunShell, WaitFor
+
+settings = Settings()
+workspace = Path.cwd()
+agent = Agent(
+    LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND),
+    tools=[
+        RunShell(workspace_root=workspace),
+        WaitFor([
+            Event("ci.finished", "a CI run finished; the text says whether it passed", key="the commit sha"),
+        ]),
+        CancelWait(),
+    ],
+    workspace_root=workspace,
+)
+app = App(agents=agent)
+
+
+@app.post("/webhooks/ci")
+async def ci_finished(request: Request) -> dict:
+    run = await request.json()
+    woken = await request.app.client.publish(
+        "ci.finished",
+        f"Run {run['id']} on {run['branch']}: {run['conclusion']}.",
+        key=run["head_sha"],
+    )
+    return {"woken": woken}
+
+
+if __name__ == "__main__":
+    app.serve()
+```
+
+Each `Event` has a name, a description for the model, and, if one occurrence must be told from another, a `key`: what says which one, such as "the commit sha" or "the PR number". The agent then has to wait with that key, and your app publishes with it. An event without `key` is waited for and published without one.
+
+`wait_for` takes an event from the list, its key, and optionally a time limit (`wait_until` or `wait_seconds`) with a plan in `if_no_event`. The run ends `suspended`. `publish(event, text, key=)` wakes every session waiting for that event with that key, with `"<event> (<key>): <text>"` as a notification (`"<event>: <text>"` without a key), and they stop waiting; a session that isn't waiting isn't told. If the limit comes first, the agent gets its plan back instead.
+
+- A session can wait for several events, and for one event with several keys. Waiting again for the same event and key replaces the wait. `cancel_wait` or `stop()` cancels it; a message from the user keeps it.
+- `pending()` lists each wait as a notification with its `event` and `event_key`; `cancel()` on its id cancels it.
+- Waits survive a restart. The server also has `POST /api/events` for trying it out.
+
+### Background jobs
+
+Give an agent `StartJob`, `JobOutput` and `StopJob` and it can run something slow, such as a build or a test suite, and get on with other work:
+
+```python
+from minimal_agent.tools.builtin import JobOutput, StartJob, StopJob
+
+tools = [StartJob(workspace_root=workspace), JobOutput(), StopJob()]
+```
+
+`start_job` returns a job id at once. When the job ends, a hosted session gets a notification with its exit code and last lines of output; elsewhere the agent checks with `job_output`. `start_job` asks permission like `run_shell`. Jobs run in the worker's process and end when it stops.
+
 ### The server
 
 `App` is built on the same pieces: while it runs, a `LocalWorker` runs the agents and `app.client` is the `SessionClient` its routes use. Your own routes can use it too, for example a webhook that calls `request.app.client.notify(...)`.
@@ -323,10 +441,12 @@ Where the user is right there, pass `ask_callback` to `agent.run()`: an `async (
 | Route | Does |
 |---|---|
 | `POST /api/sessions/{id}/messages` | `send()`. Body: `message`, optional `attachments`, `reasoning`, `effort`, `dedupe_key`. Returns `202 {"item_id"}` |
-| `GET /api/sessions/{id}/messages` | `state()`: `messages`, `pending`, `running`, `seq` |
+| `GET /api/sessions/{id}/messages` | `state()`: `messages`, `pending`, `awaiting_approval`, `running`, `seq` |
 | `GET /api/sessions/{id}/events?after=N` | `watch()` as server-sent events. Each event's name is its type, its id is its `seq`, its data is the whole event |
 | `POST /api/sessions/{id}/stop` | `stop()` |
 | `DELETE /api/sessions/{id}/items/{item_id}` | `cancel()` a queued item |
+| `POST /api/sessions/{id}/approvals/{tool_call_id}` | `approve()` or `deny()`. Body: `{"allowed": true}`. Returns `202 {"item_id"}`, or `404` if the call isn't waiting |
+| `POST /api/events` | `publish()`. Body: `event`, `text`, optional `key`. Returns `{"session_ids"}` |
 | `DELETE /api/sessions/{id}` | `delete()`. `409` while the agent runs |
 
 To follow a session from a page: read `GET .../messages`, then watch `.../events?after=<seq>`. If the stream drops, read again and watch from the new `seq`; seq starts over when the server restarts.
@@ -401,6 +521,8 @@ Tools are how the agent interacts with the world. Each tool is a class that inhe
 | `Glob` | Find files by name pattern |
 | `Sleep`, `CancelSleep` | Pause a hosted session until a set time, then carry on (see [Letting the agent sleep](#letting-the-agent-sleep)) |
 | `AskUser` | Ask the user a question and wait for the answer (see [Letting the agent ask you](#letting-the-agent-ask-you)) |
+| `WaitFor`, `CancelWait` | Pause a hosted session until an event your app publishes (see [Waiting for an event](#waiting-for-an-event)) |
+| `StartJob`, `JobOutput`, `StopJob` | Run a shell command in the background (see [Background jobs](#background-jobs)) |
 
 ### MCP tools
 
@@ -716,6 +838,7 @@ The `input_schema` docstring becomes the tool description the LLM sees. Field de
 
 - `validate(args, ctx)` — reject bad inputs before execution
 - `needs_permission(args)` — return `True` if this invocation needs user approval
+- `permission_description(args)` — what the call will do, as the user reads it when asked
 - `render_result_for_assistant(out)` — control what the LLM sees as the tool result
 
 `ctx.session` is the [session view](#session-view) — read the conversation so far (`ctx.session.transcript`), remember things across calls and runs (`ctx.session.state_dir`), or spawn a recorded sub-agent (`ctx.session.spawn(...)`). Keep session state out of your tool's constructor: one tool instance serves every session its agent runs.

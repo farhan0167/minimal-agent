@@ -1,7 +1,22 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
 import { parsePartialJsonObject } from "assistant-stream/utils";
-import type { ChatState, Draft } from "./chat-state";
+import type { Approval, ChatState, Draft } from "./chat-state";
+import {
+  linkApprovals,
+  readHarnessMessage,
+  type ApprovalMessage,
+} from "./harness";
 import type { Message, ContentPart as ServerContentPart } from "../types/message";
+
+/** How a tool call that needed the user's permission stands, for its card:
+ *  `allowed` is null while it waits; `done` once its approval message is in
+ *  the transcript (then an allowed call's result is the real one). The
+ *  tool-call part carries it as its `artifact`. */
+export interface CallApproval {
+  description: string;
+  allowed: boolean | null;
+  done: boolean;
+}
 
 type TurnPart =
   | { type: "text"; text: string }
@@ -14,6 +29,7 @@ type TurnPart =
       argsText: string;
       args: Record<string, unknown>;
       result?: unknown;
+      artifact?: CallApproval;
     };
 
 type ThreadContent = Exclude<ThreadMessageLike["content"], string>;
@@ -64,6 +80,36 @@ function isHarnessParts(messages: Message[], i: number): boolean {
 }
 
 /**
+ * Does the user-role message at `i` belong inside an agent turn? An image
+ * flush does, and so does an approval message whose call is in the
+ * transcript: its outcome shows in that call's card. Reminders,
+ * notifications and other approval messages show on their own.
+ */
+function isInTurn(
+  messages: Message[],
+  i: number,
+  linked: Map<string, ApprovalMessage>,
+): boolean {
+  const harness = readHarnessMessage(messages[i]);
+  if (harness) return harness.kind === "approval" && linked.has(harness.toolCallId);
+  return isHarnessParts(messages, i);
+}
+
+function callApproval(
+  toolCallId: string,
+  linked: Map<string, ApprovalMessage>,
+  approvals: Approval[],
+): CallApproval | undefined {
+  const outcome = linked.get(toolCallId);
+  if (outcome) {
+    return { description: outcome.description, allowed: outcome.allowed, done: true };
+  }
+  const approval = approvals.find((a) => a.toolCallId === toolCallId);
+  if (!approval) return undefined;
+  return { description: approval.description, allowed: approval.allowed, done: false };
+}
+
+/**
  * Flatten one agent turn — the saved messages between two typed user
  * messages — into ordered assistant-ui parts.
  *
@@ -71,7 +117,11 @@ function isHarnessParts(messages: Message[], i: number): boolean {
  * then its tool calls, then its text; tool results attach to their call by
  * id; a harness flush contributes its parts where it sits in the sequence.
  */
-function turnToParts(turn: Message[]): TurnPart[] {
+function turnToParts(
+  turn: Message[],
+  linked: Map<string, ApprovalMessage>,
+  approvals: Approval[],
+): TurnPart[] {
   const toolResults = new Map<string, string>();
   for (const m of turn) {
     if (m.role === "tool" && m.tool_call_id) {
@@ -82,7 +132,10 @@ function turnToParts(turn: Message[]): TurnPart[] {
   const parts: TurnPart[] = [];
   for (const m of turn) {
     if (m.role === "user" && Array.isArray(m.content)) {
-      parts.push(...convertContentParts(m.content));
+      const shown = readHarnessMessage(m)
+        ? m.content.filter((part) => part.type !== "text")
+        : m.content;
+      parts.push(...convertContentParts(shown));
     }
     if (m.role !== "assistant") continue;
 
@@ -96,7 +149,8 @@ function turnToParts(turn: Message[]): TurnPart[] {
         toolName: tc.name,
         argsText: JSON.stringify(tc.arguments),
         args: tc.arguments,
-        result: toolResults.get(tc.id),
+        result: linked.get(tc.id)?.result ?? toolResults.get(tc.id),
+        artifact: callApproval(tc.id, linked, approvals),
       });
     }
     if (m.content) {
@@ -109,14 +163,21 @@ function turnToParts(turn: Message[]): TurnPart[] {
 /**
  * Convert the saved transcript to assistant-ui messages.
  *
- * Typed user messages become user bubbles. Everything between them is one
- * agent turn, rendered as ONE assistant message whose parts sit in message
- * order (turnToParts). Ids come from transcript positions — `msg-<i>` for a
- * user message, `turn-<i>` for a turn starting at message i — so they stay
- * the same as the transcript grows and React keeps each message mounted.
+ * Typed user messages become user bubbles; reminders, notifications and
+ * approval messages without their call become system messages (a harness
+ * line, its kind in `metadata.custom.harness`). Everything between them is
+ * one agent turn, rendered as ONE assistant message whose parts sit in
+ * message order (turnToParts). Ids come from transcript positions —
+ * `msg-<i>` for a user message, `turn-<i>` for a turn starting at message
+ * i — so they stay the same as the transcript grows and React keeps each
+ * message mounted.
  */
-function toThreadMessages(messages: Message[]): ThreadMessageLike[] {
+function toThreadMessages(
+  messages: Message[],
+  approvals: Approval[],
+): ThreadMessageLike[] {
   const result: ThreadMessageLike[] = [];
+  const linked = linkApprovals(messages);
 
   let i = 0;
   while (i < messages.length) {
@@ -127,14 +188,24 @@ function toThreadMessages(messages: Message[]): ThreadMessageLike[] {
       continue;
     }
 
-    if (msg.role === "user" && !isHarnessParts(messages, i)) {
-      result.push({
-        id: `msg-${i}`,
-        role: "user",
-        content: Array.isArray(msg.content)
-          ? convertContentParts(msg.content)
-          : (msg.content ?? ""),
-      });
+    if (msg.role === "user" && !isInTurn(messages, i, linked)) {
+      const harness = readHarnessMessage(msg);
+      result.push(
+        harness
+          ? {
+              id: `msg-${i}`,
+              role: "system",
+              content: [{ type: "text", text: harness.text }],
+              metadata: { custom: { harness: harness.kind } },
+            }
+          : {
+              id: `msg-${i}`,
+              role: "user",
+              content: Array.isArray(msg.content)
+                ? convertContentParts(msg.content)
+                : (msg.content ?? ""),
+            },
+      );
       i++;
       continue;
     }
@@ -142,11 +213,11 @@ function toThreadMessages(messages: Message[]): ThreadMessageLike[] {
     const start = i;
     while (
       i < messages.length &&
-      (messages[i].role !== "user" || isHarnessParts(messages, i))
+      (messages[i].role !== "user" || isInTurn(messages, i, linked))
     ) {
       i++;
     }
-    const parts = turnToParts(messages.slice(start, i));
+    const parts = turnToParts(messages.slice(start, i), linked, approvals);
     if (parts.length > 0) {
       result.push({
         id: `turn-${start}`,
@@ -197,7 +268,7 @@ function draftParts(draft: Draft): TurnPart[] {
  * turn's draft and the last error, added to the turn they belong to.
  */
 export function toThread(state: ChatState): ThreadMessageLike[] {
-  const thread = toThreadMessages(state.messages);
+  const thread = toThreadMessages(state.messages, state.approvals);
   const extra: TurnPart[] = draftParts(state.draft);
   if (state.error) {
     extra.push({ type: "text", text: `**Error:** ${state.error}` });
@@ -226,9 +297,9 @@ export function toThread(state: ChatState): ThreadMessageLike[] {
   ];
 }
 
-/** The display text of the first user message, for session titles. */
+/** The display text of the first message a person typed, for session titles. */
 export function firstUserText(messages: Message[]): string | null {
-  const first = messages.find((m) => m.role === "user");
+  const first = messages.find((m) => m.role === "user" && !readHarnessMessage(m));
   if (!first) return null;
   if (typeof first.content === "string") return first.content;
   if (Array.isArray(first.content)) {

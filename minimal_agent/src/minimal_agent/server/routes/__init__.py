@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from .agents import router as agents_router
+from .chat import events_router
 from .chat import router as chat_router
 from .config import router as config_router
 from .observability import router as observability_router
@@ -14,6 +15,7 @@ api_router.include_router(config_router)
 api_router.include_router(agents_router)
 api_router.include_router(sessions_router)
 api_router.include_router(chat_router)
+api_router.include_router(events_router)
 api_router.include_router(tools_router)
 api_router.include_router(observability_router)
 

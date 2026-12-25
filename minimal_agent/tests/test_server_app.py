@@ -26,7 +26,7 @@ from minimal_agent.llm.types import (
     Usage,
 )
 from minimal_agent.tools.base import BaseTool
-from minimal_agent.tools.builtin import Sleep
+from minimal_agent.tools.builtin import Event, Sleep, WaitFor
 from minimal_agent.tools.context import ToolContext
 
 # --- Stub LLM -----------------------------------------------------------
@@ -596,6 +596,131 @@ async def test_a_sleeping_session_shows_its_wakeup_and_stop_cancels_it(tmp_path,
     assert after_stop["pending"] == []
 
 
+class GuardedInput(BaseModel):
+    path: str
+
+
+class GuardedTool(BaseTool[GuardedInput, str]):
+    name: ClassVar[str] = "delete"
+    input_schema: ClassVar[type[BaseModel]] = GuardedInput
+
+    async def invoke(self, args: GuardedInput, ctx: ToolContext) -> str:
+        return f"deleted {args.path}"
+
+    def needs_permission(self, args: GuardedInput) -> bool:
+        return True
+
+    def permission_description(self, args: GuardedInput) -> str:
+        return f"Delete {args.path}"
+
+
+class OneCallStubLLM(StubLLM):
+    """Calls one tool when the user writes; says Done. after anything else."""
+
+    def __init__(self, name: str, arguments: str):
+        super().__init__("Done.")
+        self.call = ToolCallDelta(index=0, id="call_1", name=name, arguments=arguments)
+
+    async def stream(
+        self, *, messages, tools=None, tool_choice=None, reasoning=True, effort=None
+    ):
+        if messages[-1].content == "clean up":
+            yield StreamChunk(tool_calls=[self.call])
+            yield StreamChunk(finish_reason="tool_calls", usage=self._usage())
+            return
+        async for chunk in super().stream(messages=messages):
+            yield chunk
+
+
+async def test_a_call_waits_for_approval_and_allow_runs_it(tmp_path, serve):
+    llm = OneCallStubLLM("delete", '{"path": "build/"}')
+    agent = tool_agent(tmp_path, GuardedTool(), llm=llm)
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "clean up")
+        events = await watch(http, session_id, until="run.ended")
+        waiting = (await http.get(f"/sessions/{session_id}/messages")).json()
+        url = f"/sessions/{session_id}/approvals/call_1"
+        allow = await http.post(url, json={"allowed": True})
+        after = await watch(http, session_id, after=waiting["seq"], until="run.ended")
+        again = await http.post(url, json={"allowed": False})
+        done = (await http.get(f"/sessions/{session_id}/messages")).json()
+
+    requested = {"tool_call_id": "call_1", "description": "Delete build/"}
+    assert of_type(events, "approval.requested") == [requested]
+    assert of_type(events, "run.ended")[0]["status"] == "suspended"
+    assert waiting["awaiting_approval"] == [requested]
+    assert allow.status_code == 202
+    [queued] = of_type(after, "item.queued")
+    assert (queued["item_id"], queued["kind"], queued["decision"]) == (
+        allow.json()["item_id"],
+        "approval",
+        {"tool_call_id": "call_1", "allowed": True},
+    )
+    assert "deleted build/" in of_type(after, "item.delivered")[0]["message"]["content"]
+    assert of_type(after, "run.ended")[0]["status"] == "completed"
+    assert again.status_code == 404
+    assert done["awaiting_approval"] == []
+    assert done["messages"][-1]["content"] == "Done."
+
+
+async def test_deny_refuses_the_waiting_call(tmp_path, serve):
+    llm = OneCallStubLLM("delete", '{"path": "build/"}')
+    agent = tool_agent(tmp_path, GuardedTool(), llm=llm)
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "clean up")
+        await watch(http, session_id, until="run.ended")
+        seq = (await http.get(f"/sessions/{session_id}/messages")).json()["seq"]
+        url = f"/sessions/{session_id}/approvals/call_1"
+        deny = await http.post(url, json={"allowed": False})
+        after = await watch(http, session_id, after=seq, until="run.ended")
+
+    assert deny.status_code == 202
+    assert of_type(after, "item.queued")[0]["decision"]["allowed"] is False
+    assert of_type(after, "item.delivered")[0]["message"]["content"] == (
+        '<approval tool_call_id="call_1">\nThe user denied "Delete build/". '
+        "Don't work around it. If you're not sure what they want, ask.\n"
+        "</approval>"
+    )
+
+
+async def test_publishing_an_event_wakes_the_waiting_session(tmp_path, serve):
+    arguments = (
+        '{"event": "ci.finished", "key": "a1b2c3d", "wait_until": null, '
+        '"wait_seconds": null, "if_no_event": null}'
+    )
+    llm = OneCallStubLLM("wait_for", arguments)
+    events = [Event("ci.finished", "CI finished", key="the commit sha")]
+    agent = tool_agent(tmp_path, WaitFor(events), llm=llm)
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "clean up")
+        await watch(http, session_id, until="run.ended")
+        waiting = (await http.get(f"/sessions/{session_id}/messages")).json()
+        other = await http.post(
+            "/events", json={"event": "ci.finished", "text": "x", "key": "e4f5a6b"}
+        )
+        published = await http.post(
+            "/events",
+            json={"event": "ci.finished", "text": "run 42 passed", "key": "a1b2c3d"},
+        )
+        after = await watch(http, session_id, after=waiting["seq"], until="run.ended")
+
+    [wait] = waiting["pending"]
+    assert (wait["kind"], wait["event"], wait["event_key"]) == (
+        "notification",
+        "ci.finished",
+        "a1b2c3d",
+    )
+    assert other.json() == {"session_ids": []}
+    assert published.json() == {"session_ids": [session_id]}
+    [delivered] = of_type(after, "item.delivered")
+    assert delivered["message"]["content"] == (
+        "<notification>\nci.finished (a1b2c3d): run 42 passed\n</notification>"
+    )
+
+
 def test_chat_routes_404_for_an_unknown_session(tmp_path):
     app = make_app(tmp_path)
     with TestClient(app) as client:
@@ -607,6 +732,8 @@ def test_chat_routes_404_for_an_unknown_session(tmp_path):
         assert client.get(f"{base}/events").status_code == 404
         assert client.post(f"{base}/stop").status_code == 404
         assert client.delete(f"{base}/items/x").status_code == 404
+        decide = client.post(f"{base}/approvals/call_1", json={"allowed": True})
+        assert decide.status_code == 404
 
 
 def test_app_client_is_ready_only_while_running(tmp_path):

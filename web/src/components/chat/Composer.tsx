@@ -5,7 +5,7 @@ import {
 } from "@assistant-ui/react";
 import { ArrowUpIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
 import type { ReasoningState } from "../../hooks/use-chat-runtime";
-import type { Wakeup } from "../../lib/chat-state";
+import type { EventWait, Wakeup } from "../../lib/chat-state";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
 import { AttachmentImage } from "./AttachmentImage";
@@ -71,6 +71,29 @@ function SleepingUntil({
   );
 }
 
+/** A wait the agent booked with wait_for. When the event comes (or the time
+ *  limit passes) the agent carries on; Cancel means it won't. */
+function WaitingForEvent({
+  wait,
+  onCancel,
+}: {
+  wait: EventWait;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <Text variant="caption" className="min-w-0 flex-1 truncate">
+        Waiting for {wait.event}
+        {wait.key && ` (${wait.key})`}
+        {wait.until && ` until ${formatWakeTime(wait.until)}`}
+      </Text>
+      <Button variant="ghost" size="sm" onClick={onCancel}>
+        Cancel
+      </Button>
+    </div>
+  );
+}
+
 function formatWakeTime(iso: string): string {
   const at = new Date(iso);
   const today = at.toDateString() === new Date().toDateString();
@@ -85,6 +108,8 @@ interface ComposerProps {
   onReasoningChange: (next: ReasoningState) => void;
   wakeup: Wakeup | null;
   onCancelWakeup: () => void;
+  waits: EventWait[];
+  onCancelWait: (itemId: string) => void;
 }
 
 /**
@@ -92,7 +117,7 @@ interface ComposerProps {
  *
  * Built on ComposerPrimitive (form submission, Enter-to-send, focus
  * management, paste-to-attach all come from the primitive); this file owns
- * only the layout: wake-up and queued messages → attachments strip → input
+ * only the layout: wake-up, waits and queued messages → attachments strip → input
  * → attach + reasoning controls / stop + send. Sending works mid-run too:
  * the message queues and the agent sees it at its next step. The frame's
  * look is `.chat-composer` in index.css.
@@ -102,11 +127,20 @@ export function Composer({
   onReasoningChange,
   wakeup,
   onCancelWakeup,
+  waits,
+  onCancelWait,
 }: ComposerProps) {
   return (
     <ComposerPrimitive.Root className="chat-composer flex flex-col">
       <div className="flex flex-col gap-1 px-4 pt-3 empty:hidden">
         {wakeup && <SleepingUntil wakeup={wakeup} onCancel={onCancelWakeup} />}
+        {waits.map((wait) => (
+          <WaitingForEvent
+            key={wait.id}
+            wait={wait}
+            onCancel={() => onCancelWait(wait.id)}
+          />
+        ))}
         <ComposerPrimitive.Queue>{() => <QueuedMessage />}</ComposerPrimitive.Queue>
       </div>
       {/* align-items:end so mixed-height items (image thumbnails vs. file

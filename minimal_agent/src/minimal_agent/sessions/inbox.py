@@ -47,8 +47,18 @@ class Inbox(Protocol):
         """Store the item and wake a worker. Returns (item id, True). If an
         item with the same dedupe_key exists (and wasn't cancelled), stores
         nothing and returns (that item's id, False). In the same step, a
-        slotted item cancels the session's pending item in its slot, and a
-        USER item cancels the one in REPLY_TIMEOUT: it is the reply."""
+        slotted item cancels the session's pending item in its slot, an item
+        waiting for an event cancels the session's earlier wait for that
+        event and key, and
+        a USER item cancels the one in REPLY_TIMEOUT: it is the reply."""
+        ...
+
+    async def publish(
+        self, event: str, text: str, key: str | None = None
+    ) -> list[StoredItem]:
+        """Make every pending item waiting for this event and key, in any
+        session, due now, with "<event>: <text>" as its content, or
+        "<event> (<key>): <text>". Returns them."""
         ...
 
     async def cancel(self, item_id: str) -> StoredItem | None:
@@ -59,6 +69,13 @@ class Inbox(Protocol):
     async def cancel_slot(self, session_id: str, slot: WakeupSlot) -> StoredItem | None:
         """Cancel the session's pending item in this slot and return it.
         None if the slot is empty."""
+        ...
+
+    async def cancel_wait(
+        self, session_id: str, event: str, key: str | None = None
+    ) -> StoredItem | None:
+        """Cancel the session's pending item waiting for this event and key
+        and return it. None if it wasn't waiting."""
         ...
 
     async def pending(self, session_id: str) -> list[StoredItem]: ...

@@ -123,10 +123,41 @@ class SendMessageResponse(BaseModel):
     )
 
 
+class AwaitingApproval(BaseModel):
+    tool_call_id: str
+    description: str = Field(description="What the call will do, for the user.")
+
+
+class DecideRequest(BaseModel):
+    allowed: bool
+
+
+class DecideResponse(BaseModel):
+    item_id: str
+
+
+class PublishRequest(BaseModel):
+    event: str = Field(description='The event\'s name, such as "ci.finished".')
+    text: str = Field(description="What happened, for the waiting agents.")
+    key: str | None = Field(
+        None,
+        description="Which one, for an event with a key, such as the commit "
+        "sha for ci.finished.",
+    )
+
+
+class PublishResponse(BaseModel):
+    session_ids: list[str] = Field(description="The sessions that were waiting.")
+
+
 class SessionStateResponse(BaseModel):
     messages: list[MessageResponse] = Field(description="The saved conversation.")
     pending: list[PendingItem] = Field(
-        description="Queued messages, notifications and reminders, oldest first."
+        description="Queued messages, notifications and reminders, waits for "
+        "events, and decisions not applied yet, oldest first."
+    )
+    awaiting_approval: list[AwaitingApproval] = Field(
+        description="Tool calls waiting for the user's permission, oldest first."
     )
     running: bool = Field(description="Whether the agent is working.")
     seq: int = Field(
