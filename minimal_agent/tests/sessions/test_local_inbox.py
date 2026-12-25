@@ -11,6 +11,7 @@ from minimal_agent.sessions import (
     InboxKind,
     ItemStatus,
     LocalInbox,
+    WakeupSlot,
 )
 from minimal_agent.sessions.items import utc_now
 
@@ -114,6 +115,54 @@ async def test_cancel_only_takes_back_pending_items(inbox):
     await inbox.claim("s1")
     assert await inbox.cancel(claimed_id) is None
     assert await inbox.cancel("no-such-id") is None
+
+
+def wakeup(note: str, session_id: str = "s1") -> InboxItem:
+    return InboxItem(
+        session_id=session_id,
+        kind=InboxKind.REMINDER,
+        content=note,
+        run_at=utc_now() + timedelta(hours=1),
+        slot=WakeupSlot.SLEEP,
+    )
+
+
+async def test_an_item_in_a_taken_slot_replaces_the_old_one(inbox):
+    await inbox.put(wakeup("first"))
+    await inbox.put(user("hi"))
+    await inbox.put(wakeup("other session", session_id="s2"))
+
+    second_id, _ = await inbox.put(wakeup("second"))
+
+    assert [(i.id == second_id, i.content) for i in await inbox.pending("s1")] == [
+        (False, "hi"),
+        (True, "second"),
+    ]
+    assert len(await inbox.pending("s2")) == 1
+
+
+async def test_cancel_slot_cancels_the_pending_item_in_it(inbox):
+    item_id, _ = await inbox.put(wakeup("check"))
+    await inbox.put(user("hi"))
+
+    cancelled = await inbox.cancel_slot("s1", WakeupSlot.SLEEP)
+    again = await inbox.cancel_slot("s1", WakeupSlot.SLEEP)
+
+    assert (cancelled.id, cancelled.status) == (item_id, ItemStatus.CANCELLED)
+    assert again is None
+    assert [i.content for i in await inbox.pending("s1")] == ["hi"]
+
+
+async def test_a_slot_survives_a_restart(tmp_path):
+    first = LocalInbox(base_dir=tmp_path)
+    await first.put(wakeup("check"))
+    first.close()
+
+    second = LocalInbox(base_dir=tmp_path)
+    [item] = await second.pending("s1")
+    second.close()
+
+    assert item.slot == WakeupSlot.SLEEP
 
 
 async def test_take_adds_due_items_of_the_kinds_asked_for(inbox):
@@ -294,6 +343,11 @@ def test_tagged_items_take_text_only():
         InboxItem(
             session_id="s1", kind=InboxKind.REMINDER, content=[TextPart(text="hi")]
         )
+
+
+def test_only_reminders_take_a_slot():
+    with pytest.raises(ValueError, match="only REMINDER items take a slot"):
+        user("hi", slot=WakeupSlot.SLEEP)
 
 
 def test_run_at_must_be_timezone_aware():

@@ -9,6 +9,7 @@ The rule the two carriers encode:
     call-scoped payload       → a ToolContext field
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional
@@ -53,3 +54,7 @@ class ToolContext:
     # Id of the tool call being dispatched — stamped by the dispatcher so
     # tools can link child scopes to the exact call that spawned them.
     tool_call_id: Optional[str] = field(default=None)
+    # Set it to pause the session: the run ends once the current tool batch
+    # finishes, with status SUSPENDED. Shared by every call in the run;
+    # see Agent.run(suspend=...).
+    suspend: asyncio.Event = field(default_factory=asyncio.Event)

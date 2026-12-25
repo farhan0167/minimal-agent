@@ -15,12 +15,15 @@ from .grep import Grep, GrepInput
 from .read_file import ReadFile, ReadFileInput
 from .run_shell import RunShell, RunShellInput
 from .skill import SkillInput, SkillOutput, SkillTool
+from .sleep import CancelSleep, CancelSleepInput, Sleep, SleepInput
 from .spawn_agents import SpawnAgents, SpawnAgentsInput, SubAgentSpec
 from .web_extract import WebExtract, WebExtractInput
 from .web_search import WebSearch, WebSearchInput
 from .write_file import WriteFile, WriteFileInput
 
 __all__ = [
+    "CancelSleep",
+    "CancelSleepInput",
     "EditFile",
     "EditFileInput",
     "Glob",
@@ -34,6 +37,8 @@ __all__ = [
     "SkillInput",
     "SkillOutput",
     "SkillTool",
+    "Sleep",
+    "SleepInput",
     "SpawnAgents",
     "SpawnAgentsInput",
     "SubAgentSpec",

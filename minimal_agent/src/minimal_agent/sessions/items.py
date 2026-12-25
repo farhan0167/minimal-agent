@@ -16,6 +16,13 @@ class InboxKind(StrEnum):
     NOTIFICATION = "notification"
 
 
+class WakeupSlot(StrEnum):
+    """A session has at most one pending REMINDER item per slot: putting a
+    new one cancels the old."""
+
+    SLEEP = "sleep"
+
+
 class ItemStatus(StrEnum):
     PENDING = "pending"
     CLAIMED = "claimed"
@@ -39,7 +46,8 @@ class InboxItem(BaseModel):
 
     run_at is when the item is due (None means now). Items with the same
     dedupe_key are stored once. reasoning and effort are the Thinking
-    settings for the run a USER item starts; see agent.run().
+    settings for the run a USER item starts; see agent.run(). Only
+    REMINDER items take a slot; see WakeupSlot.
     """
 
     session_id: str
@@ -49,6 +57,7 @@ class InboxItem(BaseModel):
     dedupe_key: str | None = None
     reasoning: bool = True
     effort: ReasoningEffort | None = None
+    slot: WakeupSlot | None = None
 
     @model_validator(mode="after")
     def _check(self) -> "InboxItem":
@@ -56,6 +65,8 @@ class InboxItem(BaseModel):
             raise ValueError(f"{self.kind} items take text content")
         if self.run_at is not None and self.run_at.tzinfo is None:
             raise ValueError("run_at must be timezone-aware")
+        if self.slot is not None and self.kind != InboxKind.REMINDER:
+            raise ValueError("only REMINDER items take a slot")
         return self
 
     def is_due(self, now: datetime) -> bool:
@@ -85,6 +96,7 @@ class StoredItem(InboxItem):
             content=self.content,
             run_at=self.run_at,
             created_at=self.created_at,
+            slot=self.slot,
         )
 
 
@@ -97,6 +109,7 @@ class PendingItem(BaseModel):
     content: str | list[ContentPart]
     run_at: datetime | None
     created_at: datetime
+    slot: WakeupSlot | None
 
 
 @dataclass

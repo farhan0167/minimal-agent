@@ -5,6 +5,7 @@ from .queue import MessageQueue
 from .scope import NullScope, RecordedScope, Scope
 from .session import Session, SessionConfigMismatchError, SessionManager, SessionMeta
 from .view import SessionView, Transcript
+from .wakeup import NoWakeup, Wakeup, WakeupFacet, WakeupUnavailable
 
 __all__ = [
     "Agent",
@@ -12,6 +13,7 @@ __all__ = [
     "INTERRUPTED_RESPONSE_MARKER",
     "MessageQueue",
     "MessageStore",
+    "NoWakeup",
     "NullScope",
     "RecordedScope",
     "Scope",
@@ -21,4 +23,7 @@ __all__ = [
     "SessionMeta",
     "SessionView",
     "Transcript",
+    "Wakeup",
+    "WakeupFacet",
+    "WakeupUnavailable",
 ]

@@ -45,6 +45,9 @@ export interface ToolCallDelta {
 
 export type InboxKind = "user" | "reminder" | "notification";
 
+/** Marks an item a session keeps one of: "sleep" is the agent's wake-up. */
+export type WakeupSlot = "sleep";
+
 /** Something waiting for the agent: a queued message, notification or reminder. */
 export interface PendingItem {
   id: string;
@@ -52,6 +55,7 @@ export interface PendingItem {
   content: string | ContentPart[];
   run_at: string | null;
   created_at: string;
+  slot: WakeupSlot | null;
 }
 
 /** GET /sessions/{id}/messages */
@@ -68,6 +72,7 @@ export type RunEndStatus =
   | "max_turns"
   | "abandoned"
   | "stopped"
+  | "suspended"
   | "error";
 
 type EventOf<T extends string, D> = {
@@ -86,6 +91,7 @@ export type SessionEvent =
         kind: InboxKind;
         content: string | ContentPart[];
         run_at: string | null;
+        slot: WakeupSlot | null;
       }
     >
   | EventOf<"item.cancelled", { item_id: string }>

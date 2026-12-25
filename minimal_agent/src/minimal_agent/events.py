@@ -45,6 +45,7 @@ class RunEndStatus(StrEnum):
     MAX_TURNS = "max_turns"  # loop budget exhausted
     ABANDONED = "abandoned"  # consumer closed the generator (disconnect)
     STOPPED = "stopped"  # the host set run()'s stop event
+    SUSPENDED = "suspended"  # a tool set run()'s suspend event to pause the session
     ERROR = "error"  # an exception escaped the loop
 
 

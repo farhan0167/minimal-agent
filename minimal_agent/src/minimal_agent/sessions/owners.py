@@ -4,6 +4,7 @@ session's folder so a later process can load it with the right agent."""
 import json
 
 from ..agent import Agent, Session, SessionManager
+from ..agent.wakeup import WakeupFacet
 
 OWNER_FILE = "agent_type.json"
 
@@ -65,7 +66,7 @@ def find_owner(agents: dict[str, Agent], session_id: str) -> Agent:
 
 
 async def open_session(
-    agents: dict[str, Agent], session_id: str
+    agents: dict[str, Agent], session_id: str, *, wakeup: WakeupFacet | None = None
 ) -> tuple[Agent, Session]:
     agent = find_owner(agents, session_id)
-    return agent, await agent.load_session(session_id)
+    return agent, await agent.load_session(session_id, wakeup=wakeup)

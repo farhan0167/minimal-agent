@@ -55,6 +55,7 @@ from .sinks import BlobStore, CallLogSink, RunLogSink, TraceSink
 
 if TYPE_CHECKING:
     from .context import Context
+    from .wakeup import WakeupFacet
 
 logger = logging.getLogger(__name__)
 
@@ -259,6 +260,7 @@ class RecordedScope:
         context_sources: list[ContextSource] | None = None,
         workspace_root: Path | None = None,
         context_cls: type["Context"] | None = None,
+        wakeup: "WakeupFacet | None" = None,
     ) -> "Context":
         from .context import Context
         from .view import SessionView
@@ -278,6 +280,7 @@ class RecordedScope:
                 session_id=self._session_id,
                 workspace_root=workspace_root,
                 state_dir=self._dir / "state",
+                wakeup=wakeup,
             ),
         )
 

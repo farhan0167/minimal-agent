@@ -26,6 +26,7 @@ from minimal_agent.llm.types import (
     Usage,
 )
 from minimal_agent.tools.base import BaseTool
+from minimal_agent.tools.builtin import Sleep
 from minimal_agent.tools.context import ToolContext
 
 # --- Stub LLM -----------------------------------------------------------
@@ -560,6 +561,39 @@ async def test_a_message_sent_mid_run_waits_and_can_be_cancelled(tmp_path, serve
         state = (await http.get(f"/sessions/{session_id}/messages")).json()
         assert "never mind" not in [m["content"] for m in state["messages"]]
         assert (await http.delete(f"/sessions/{session_id}")).status_code == 204
+
+
+class SleepStubLLM(StubLLM):
+    async def stream(
+        self, *, messages, tools=None, tool_choice=None, reasoning=True, effort=None
+    ):
+        arguments = '{"until": null, "seconds": 600, "note": "check deploy #42"}'
+        call = ToolCallDelta(index=0, id="call_1", name="sleep", arguments=arguments)
+        yield StreamChunk(tool_calls=[call])
+        yield StreamChunk(finish_reason="tool_calls", usage=self._usage())
+
+
+async def test_a_sleeping_session_shows_its_wakeup_and_stop_cancels_it(tmp_path, serve):
+    agent = tool_agent(tmp_path, Sleep(), llm=SleepStubLLM())
+    async with serve(make_app(tmp_path, agents=agent)) as http:
+        session_id = await create(http)
+        await send(http, session_id, "deploy it")
+        events = await watch(http, session_id, until="run.ended")
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        stop = await http.post(f"/sessions/{session_id}/stop")
+        after_stop = (await http.get(f"/sessions/{session_id}/messages")).json()
+
+    assert of_type(events, "run.ended")[0]["status"] == "suspended"
+    assert state["running"] is False
+    [wakeup] = state["pending"]
+    assert (wakeup["kind"], wakeup["slot"], wakeup["content"]) == (
+        "reminder",
+        "sleep",
+        "check deploy #42",
+    )
+    assert wakeup["run_at"] is not None
+    assert stop.status_code == 204
+    assert after_stop["pending"] == []
 
 
 def test_chat_routes_404_for_an_unknown_session(tmp_path):

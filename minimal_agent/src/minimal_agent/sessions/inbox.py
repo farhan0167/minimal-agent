@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Protocol
 
-from .items import Claim, InboxItem, InboxKind, StoredItem
+from .items import Claim, InboxItem, InboxKind, StoredItem, WakeupSlot
 
 
 class StopRequests:
@@ -46,12 +46,19 @@ class Inbox(Protocol):
     async def put(self, item: InboxItem) -> tuple[str, bool]:
         """Store the item and wake a worker. Returns (item id, True). If an
         item with the same dedupe_key exists (and wasn't cancelled), stores
-        nothing and returns (that item's id, False)."""
+        nothing and returns (that item's id, False). If the item has a
+        slot, the session's pending item in that slot is cancelled in the
+        same step."""
         ...
 
     async def cancel(self, item_id: str) -> StoredItem | None:
         """Cancel a pending item and return it. None if no pending item has
         this id."""
+        ...
+
+    async def cancel_slot(self, session_id: str, slot: WakeupSlot) -> StoredItem | None:
+        """Cancel the session's pending item in this slot and return it.
+        None if the slot is empty."""
         ...
 
     async def pending(self, session_id: str) -> list[StoredItem]: ...

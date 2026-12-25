@@ -13,7 +13,15 @@ from pydantic import BaseModel
 
 from ..agent.session import DEFAULT_SESSIONS_DIR
 from .inbox import StopRequests
-from .items import Claim, InboxItem, InboxKind, ItemStatus, StoredItem, utc_now
+from .items import (
+    Claim,
+    InboxItem,
+    InboxKind,
+    ItemStatus,
+    StoredItem,
+    WakeupSlot,
+    utc_now,
+)
 
 INBOX_FILE = "inbox.json"
 LOCK_FILE = ".inbox.lock"
@@ -65,6 +73,8 @@ class LocalInbox:
     async def put(self, item: InboxItem) -> tuple[str, bool]:
         if item.dedupe_key and (existing := self._find_key(item.dedupe_key)):
             return existing, False
+        if item.slot and (old := self._in_slot(item.session_id, item.slot)):
+            self._cancel(item.session_id, old)
         stored = StoredItem(**dict(item))
         self._items.setdefault(item.session_id, []).append(stored)
         self._save(item.session_id)
@@ -75,11 +85,18 @@ class LocalInbox:
         for session_id, items in self._items.items():
             for item in items:
                 if item.id == item_id and item.status == ItemStatus.PENDING:
-                    item.status = ItemStatus.CANCELLED
-                    items.remove(item)
+                    self._cancel(session_id, item)
                     self._save(session_id)
                     return item
         return None
+
+    async def cancel_slot(self, session_id: str, slot: WakeupSlot) -> StoredItem | None:
+        item = self._in_slot(session_id, slot)
+        if item is None:
+            return None
+        self._cancel(session_id, item)
+        self._save(session_id)
+        return item
 
     async def pending(self, session_id: str) -> list[StoredItem]:
         items = self._items.get(session_id, [])
@@ -202,6 +219,20 @@ class LocalInbox:
             if i.status == ItemStatus.PENDING and i.run_at and i.run_at > now
         ]
         return min(future, default=None)
+
+    def _in_slot(self, session_id: str, slot: WakeupSlot) -> StoredItem | None:
+        return next(
+            (
+                i
+                for i in self._items.get(session_id, [])
+                if i.status == ItemStatus.PENDING and i.slot == slot
+            ),
+            None,
+        )
+
+    def _cancel(self, session_id: str, item: StoredItem) -> None:
+        item.status = ItemStatus.CANCELLED
+        self._items[session_id].remove(item)
 
     def _find_key(self, key: str) -> str | None:
         for items in self._items.values():

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, overload
 
 from ..llm.types import Message, ToolCall
+from .wakeup import NoWakeup, WakeupFacet
 
 if TYPE_CHECKING:
     from .message_store import MessageStore
@@ -100,6 +101,7 @@ class SessionView:
         session_id: str | None = None,
         workspace_root: Path | None = None,
         state_dir: Path | None = None,
+        wakeup: WakeupFacet | None = None,
     ) -> None:
         self._scope = scope
         self._session_id = session_id
@@ -107,6 +109,7 @@ class SessionView:
         # None ⇒ unrecorded: state_dir lazily mints a tempdir on first use.
         self._state_dir = state_dir
         self._transcript = Transcript(scope.store)
+        self._wakeup = wakeup if wakeup is not None else NoWakeup()
 
     @property
     def id(self) -> str | None:
@@ -150,6 +153,13 @@ class SessionView:
             self._state_dir = Path(tempfile.mkdtemp(prefix="minimal-agent-state-"))
         self._state_dir.mkdir(parents=True, exist_ok=True)
         return self._state_dir
+
+    @property
+    def wakeup(self) -> WakeupFacet:
+        """Book a time for the session to carry on. Only a host that can
+        resume the session later provides one; everywhere else, sub-agents
+        included, schedule() raises WakeupUnavailable."""
+        return self._wakeup
 
     def spawn(
         self,

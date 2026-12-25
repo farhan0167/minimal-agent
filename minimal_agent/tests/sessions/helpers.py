@@ -1,5 +1,6 @@
 import asyncio
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 
 from pydantic import BaseModel
 
@@ -11,13 +12,17 @@ from minimal_agent.tools.context import ToolContext
 @dataclass
 class Call:
     tool: str
+    arguments: dict = field(default_factory=dict)
 
 
 class ScriptedLLM:
+    """Each reply is text, one tool call, a list of tool calls for one
+    batch, or an exception to raise."""
+
     model = "stub-model"
     backend = "openai"
 
-    def __init__(self, replies: list[str | Call | Exception]) -> None:
+    def __init__(self, replies: list[str | Call | list[Call] | Exception]) -> None:
         self.replies = list(replies)
         self.sent: list[list[Message]] = []
         self.thinking: list[tuple[bool, str | None]] = []
@@ -28,11 +33,18 @@ class ScriptedLLM:
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
-        if isinstance(reply, Call):
-            delta = ToolCallDelta(
-                index=0, id=f"call_{len(self.sent)}", name=reply.tool, arguments="{}"
-            )
-            yield StreamChunk(tool_calls=[delta])
+        if isinstance(reply, Call | list):
+            calls = reply if isinstance(reply, list) else [reply]
+            deltas = [
+                ToolCallDelta(
+                    index=i,
+                    id=f"call_{len(self.sent)}_{i}",
+                    name=call.tool,
+                    arguments=json.dumps(call.arguments),
+                )
+                for i, call in enumerate(calls)
+            ]
+            yield StreamChunk(tool_calls=deltas)
         else:
             yield StreamChunk(text=reply)
         yield StreamChunk(

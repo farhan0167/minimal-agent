@@ -189,6 +189,7 @@ async def test_send_announces_the_queued_item(make_setup):
         "kind": "user",
         "content": "hi",
         "run_at": None,
+        "slot": None,
     }
     assert queued.run_id is None
 

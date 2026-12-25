@@ -18,6 +18,7 @@ from ..context_sources import (
     DirectoryTreeSource,
     GitStatusSource,
     SkillsContextSource,
+    WakeupSource,
     WorkspaceSource,
 )
 from ..events import CallResponse, RunEnd, RunEndStatus, RunStart
@@ -27,6 +28,7 @@ from ..skills import discover_skills
 from ..tools import ToolContext, dispatch
 from ..tools.base import BaseTool
 from ..tools.builtin.skill import SkillTool
+from ..tools.builtin.sleep import Sleep
 from ..tools.context import PermissionCallback
 from .context import Context
 from .queue import MessageQueue
@@ -36,6 +38,7 @@ from .session import (
     SessionManager,
     SessionMeta,
 )
+from .wakeup import WakeupFacet
 
 OnUsageCallback = Callable[[Usage], None]
 
@@ -136,6 +139,9 @@ class Agent:
                 self._llm_tools.append(skill_tool.as_llm_tool())
                 resolved_sources.append(SkillsContextSource(skills))
 
+        if any(isinstance(t, Sleep) for t in tools):
+            resolved_sources.append(WakeupSource())
+
         # The <workspace> block rides every identity, default or custom — first,
         # so the model reads where it is before any other context. The
         # Context of each session partitions the full list by placement.
@@ -220,7 +226,9 @@ class Agent:
             context_cls=self._context_cls,
         )
 
-    async def load_session(self, session_id: str) -> Session:
+    async def load_session(
+        self, session_id: str, *, wakeup: WakeupFacet | None = None
+    ) -> Session:
         """Resume a session with this agent's identity re-attached.
 
         The system prompt is rebuilt fresh at the resumed context's first
@@ -228,6 +236,9 @@ class Agent:
         (rebuild, don't restore). Raises SessionConfigMismatchError if
         the session's model, backend, Context class, or workspace don't
         match this agent's.
+
+        wakeup is for hosts that can resume the session later; see
+        SessionView.wakeup.
         """
         meta = self._session_manager.read_meta(session_id)
         self._resolve_load_root(meta)
@@ -238,6 +249,7 @@ class Agent:
             behavior_prompt=self._behavior_prompt,
             context_sources=self._context_sources,
             context_cls=self._context_cls,
+            wakeup=wakeup,
         )
 
     def _resolve_load_root(self, meta: SessionMeta) -> Path:
@@ -277,6 +289,7 @@ class Agent:
         permission_callback: Optional[PermissionCallback] = None,
         queue: MessageQueue | None = None,
         stop: asyncio.Event | None = None,
+        suspend: asyncio.Event | None = None,
         reasoning: bool = True,
         effort: ReasoningEffort | None = None,
     ) -> AsyncGenerator[Union[Message, StreamChunk], None]:
@@ -290,7 +303,8 @@ class Agent:
         2. Yield the assistant message.
         3. If tool calls present, dispatch each one, yield results.
         4. After the batch: end the run if `stop` is set, otherwise add
-           any messages waiting in `queue`.
+           any messages waiting in `queue`. If nothing was waiting, end the
+           run if `suspend` is set.
         5. Repeat until no tool calls or max_turns exhausted.
 
         Yield contract:
@@ -317,6 +331,12 @@ class Agent:
                 each tool batch, before `queue`, so a running tool is never
                 cut off. The run ends with status STOPPED; messages still in
                 the queue stay there for the host to handle.
+            suspend: Set by a tool (ToolContext.suspend) to pause the
+                session, such as `sleep` once it has booked a wake-up. The
+                run ends after the batch with status SUSPENDED. A message
+                from `queue` in the same batch drops the pause: the agent
+                answers it instead. Pass your own Event to see whether a run
+                was suspended.
 
         Reasoning (per-run, not per-agent):
             reasoning: Whether to request a reasoning/thinking trace for this
@@ -355,12 +375,14 @@ class Agent:
         run_t0 = time.monotonic()
         calls = 0
         status = RunEndStatus.MAX_TURNS
+        suspend = suspend if suspend is not None else asyncio.Event()
 
         try:
             for turn in range(self._max_turns):
                 tool_ctx = ToolContext(
                     permission_callback=permission_callback,
                     session=context.session,
+                    suspend=suspend,
                 )
                 messages = await context.assemble()
                 calls += 1
@@ -451,11 +473,15 @@ class Agent:
                 if queue is not None and not is_last_turn:
                     waiting = await queue.drain()
                     if waiting:
+                        suspend.clear()
                         for msg in waiting:
                             context.add(msg)
                         await queue.delivered(waiting)
                         for msg in waiting:
                             yield msg
+                if suspend.is_set():
+                    status = RunEndStatus.SUSPENDED
+                    return
         except GeneratorExit:
             # Consumer closed the generator (e.g. client disconnect
             # mid-stream) — record it truthfully rather than silently.

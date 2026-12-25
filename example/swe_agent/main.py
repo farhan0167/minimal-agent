@@ -15,11 +15,13 @@ from dotenv import load_dotenv
 
 from minimal_agent import LLM, Agent, App
 from minimal_agent.tools.builtin import (
+    CancelSleep,
     EditFile,
     Glob,
     Grep,
     ReadFile,
     RunShell,
+    Sleep,
     SpawnAgents,
     WebExtract,
     WebSearch,
@@ -59,9 +61,11 @@ spawn_agents = SpawnAgents(
     workspace_root=workspace,
 )
 
+# sleep lets the agent wait on something slow (CI, a deploy) and carry on
+# later by itself. Only the main agent gets it: sub-agents can't pause.
 agent = Agent(
     llm=llm,
-    tools=[*tools, spawn_agents],
+    tools=[*tools, spawn_agents, Sleep(), CancelSleep()],
     workspace_root=workspace,
 )
 

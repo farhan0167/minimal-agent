@@ -217,6 +217,8 @@ asyncio.run(main())
 
 A message that arrives during the final LLM call (the one with no tool calls), or when `max_turns` is reached, stays in the queue. Start a new run for it.
 
+A third argument, `suspend` (an `asyncio.Event`), is set by a tool rather than by you: a tool such as `sleep` sets it to pause the session, and the run ends after the batch with status `suspended`. A message from `queue` in the same batch drops the pause, and the agent answers it instead. Pass your own Event to see whether a run was suspended.
+
 ## Hosting agents
 
 `agent.run()` is the right tool when your code drives one conversation itself. To host agents inside an app (a Slack bot, a web API, a batch job) use `SessionClient` instead. Your code sends messages and watches what happens; a worker runs the agents. Each session runs one turn at a time, a message sent while the agent works reaches it after its current tool calls, and queued messages and reminders survive a restart.
@@ -267,7 +269,7 @@ asyncio.run(main())
 | `send(session_id, content)` | A message from a person. Mid-run, the agent sees it after its current tool calls |
 | `notify(session_id, text)` | Something that happened outside (CI, a payment). Tagged so the model knows no person wrote it; waits for the current run |
 | `remind(session_id, text, at=)` | Delivered at a set time (timezone-aware), tagged as a reminder |
-| `stop(session_id)` | End the current run. A reply being written is cut off and saved as interrupted; a running tool call finishes first |
+| `stop(session_id)` | End the current run, and cancel a wake-up the agent booked with `sleep`. A reply being written is cut off and saved as interrupted; a running tool call finishes first |
 | `cancel(item_id)` | Take back something queued before the agent sees it |
 | `pending(session_id)` | What's waiting, including reminders not yet due |
 | `transcript(session_id)` | The saved conversation |
@@ -278,6 +280,25 @@ asyncio.run(main())
 `send` also takes `reasoning` and `effort` for the run the message starts (see [Reasoning](#reasoning)); a message that joins a run already going doesn't change them. `send`, `notify` and `remind` take an optional `dedupe_key`: a repeat with the same key stores nothing and returns the first item's id, so retries are safe. Use the source's own id, such as a Slack message id or a webhook delivery id.
 
 `LocalInbox` serves one process and locks its sessions folder; a second process on the same folder fails at start. For a batch job, call `await worker.run_until_idle()` instead of `async with worker:` — it returns once nothing is due.
+
+### Letting the agent sleep
+
+Give a hosted agent the `Sleep` and `CancelSleep` tools and it can wait on something slow, such as CI or a deploy, then carry on by itself. In hello.py above, give the agent the tools:
+
+```python
+from minimal_agent.tools.builtin import CancelSleep, Sleep
+
+agents = {
+    "support": Agent(llm, tools=[Sleep(), CancelSleep()], prompt="You answer support questions.", workspace_root=Path.cwd()),
+}
+```
+
+`sleep` books a wake-up, either an exact time (`until`, ISO 8601 with a timezone) or a wait of 30 seconds to a day (`seconds`), plus a note for later. The model sends both fields and sets the unused one to `null`. The run then ends with status `suspended`; nothing waits in the worker. When the wake-up is due, the agent runs again and gets its note back as a reminder.
+
+- A session has one wake-up. Sleeping again moves it. `cancel_sleep` or `stop()` cancels it. A message from the user keeps it.
+- Each run, the agent is told the time now and about its booked wake-up, so it can write an exact time and drop a wake-up it no longer needs.
+- `pending()` lists the wake-up as a reminder with `slot="sleep"`; `cancel()` on its id cancels it.
+- Only a worker can resume a session later. Under `agent.run()` alone, in the CLI, or in a sub-agent, `sleep` returns a tool error.
 
 ### The server
 
@@ -362,6 +383,7 @@ Tools are how the agent interacts with the world. Each tool is a class that inhe
 | `RunShell` | Execute shell commands with timeout and permission checks |
 | `Grep` | Search file contents using ripgrep |
 | `Glob` | Find files by name pattern |
+| `Sleep`, `CancelSleep` | Pause a hosted session until a set time, then carry on (see [Letting the agent sleep](#letting-the-agent-sleep)) |
 
 ### MCP tools
 

@@ -1,6 +1,7 @@
 import type {
   ContentPart,
   Message,
+  PendingItem,
   SessionEvent,
   SessionState,
 } from "../types/message";
@@ -27,10 +28,19 @@ export interface QueuedMessage {
   prompt: string;
 }
 
+/** The wake-up the agent booked with its sleep tool. When it is due, the
+ *  agent runs again and gets the note back. */
+export interface Wakeup {
+  id: string;
+  at: string;
+  note: string;
+}
+
 export interface ChatState {
   /** The saved transcript, in the server's order. */
   messages: Message[];
   queue: QueuedMessage[];
+  wakeup: Wakeup | null;
   running: boolean;
   draft: Draft;
   /** Why the last run or send failed, until the next run starts. */
@@ -47,6 +57,7 @@ const EMPTY_DRAFT: Draft = { text: "", reasoning: "", toolCalls: {} };
 export const INITIAL_CHAT_STATE: ChatState = {
   messages: [],
   queue: [],
+  wakeup: null,
   running: false,
   draft: EMPTY_DRAFT,
   error: null,
@@ -65,6 +76,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         queue: action.state.pending
           .filter((item) => item.kind === "user")
           .map((item) => ({ id: item.id, prompt: promptText(item.content) })),
+        wakeup: findWakeup(action.state.pending),
         running: action.state.running,
         draft: EMPTY_DRAFT,
         error: null,
@@ -79,7 +91,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 function applyEvent(state: ChatState, event: SessionEvent): ChatState {
   switch (event.type) {
     case "item.queued": {
-      const { item_id, kind, content } = event.data;
+      const { item_id, kind, content, run_at, slot } = event.data;
+      if (slot === "sleep" && run_at && typeof content === "string") {
+        return { ...state, wakeup: { id: item_id, at: run_at, note: content } };
+      }
       if (kind !== "user" || state.queue.some((q) => q.id === item_id)) {
         return state;
       }
@@ -89,17 +104,23 @@ function applyEvent(state: ChatState, event: SessionEvent): ChatState {
       };
     }
     case "item.cancelled":
-      return { ...state, queue: without(state.queue, [event.data.item_id]) };
+      return {
+        ...state,
+        queue: without(state.queue, [event.data.item_id]),
+        wakeup: unlessGone(state.wakeup, [event.data.item_id]),
+      };
     case "item.failed":
       return {
         ...state,
         queue: without(state.queue, event.data.item_ids),
+        wakeup: unlessGone(state.wakeup, event.data.item_ids),
         error: event.data.error,
       };
     case "item.delivered":
       return {
         ...state,
         queue: without(state.queue, [event.data.item_id]),
+        wakeup: unlessGone(state.wakeup, [event.data.item_id]),
         messages: [...state.messages, event.data.message],
       };
     case "run.started":
@@ -156,6 +177,16 @@ function applyEvent(state: ChatState, event: SessionEvent): ChatState {
 
 function without(queue: QueuedMessage[], ids: string[]): QueuedMessage[] {
   return queue.filter((q) => !ids.includes(q.id));
+}
+
+function unlessGone(wakeup: Wakeup | null, ids: string[]): Wakeup | null {
+  return wakeup && ids.includes(wakeup.id) ? null : wakeup;
+}
+
+function findWakeup(pending: PendingItem[]): Wakeup | null {
+  const item = pending.find((p) => p.slot === "sleep");
+  if (!item?.run_at || typeof item.content !== "string") return null;
+  return { id: item.id, at: item.run_at, note: item.content };
 }
 
 function promptText(content: string | ContentPart[]): string {

@@ -1,4 +1,4 @@
-"""Agent.run(queue=..., stop=...)."""
+"""Agent.run(queue=..., stop=..., suspend=...)."""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -56,6 +56,15 @@ class _StopTool(BaseTool[_EmptyInput, str]):
     async def invoke(self, args: _EmptyInput, ctx: ToolContext) -> str:
         self._stop.set()
         return "finished anyway"
+
+
+class _PauseTool(BaseTool[_EmptyInput, str]):
+    name = "pause"
+    input_schema = _EmptyInput
+
+    async def invoke(self, args: _EmptyInput, ctx: ToolContext) -> str:
+        ctx.suspend.set()
+        return "paused"
 
 
 class _RecorderSink:
@@ -291,3 +300,61 @@ async def test_unset_stop_changes_nothing():
 
     assert len(yielded) == 3
     assert _run_end(recorder).status is RunEndStatus.COMPLETED
+
+
+async def test_a_tool_that_suspends_ends_the_run_after_its_batch():
+    llm = _llm([_calls("pause", "echo"), _answer("never reached")])
+    agent = Agent(llm=llm, tools=[_PauseTool(), _EchoTool()])
+    context, recorder = _context()
+
+    yielded = [m async for m in agent.run(context)]
+
+    assert [m.content for m in yielded] == ["working", "paused", "echoed"]
+    assert llm.generate.call_count == 1
+    assert _run_end(recorder).status is RunEndStatus.SUSPENDED
+
+
+async def test_the_suspend_event_passed_in_is_the_one_tools_set():
+    llm = _llm([_calls("pause")])
+    agent = Agent(llm=llm, tools=[_PauseTool()])
+    context, _ = _context()
+    suspend = asyncio.Event()
+
+    [m async for m in agent.run(context, suspend=suspend)]
+
+    assert suspend.is_set()
+
+
+async def test_a_waiting_message_drops_the_pause():
+    llm = _llm([_calls("pause"), _answer("answered instead")])
+    agent = Agent(llm=llm, tools=[_PauseTool()])
+    context, recorder = _context()
+    suspend = asyncio.Event()
+    queue = ListQueue([Message(role=Role.USER, content="are you there?")])
+
+    yielded = [m async for m in agent.run(context, queue=queue, suspend=suspend)]
+
+    assert yielded[-1].content == "answered instead"
+    assert not suspend.is_set()
+    assert _run_end(recorder).status is RunEndStatus.COMPLETED
+
+
+async def test_stop_wins_over_suspend():
+    stop = asyncio.Event()
+    llm = _llm([_calls("press_stop", "pause"), _answer("never reached")])
+    agent = Agent(llm=llm, tools=[_StopTool(stop), _PauseTool()])
+    context, recorder = _context()
+
+    [m async for m in agent.run(context, stop=stop)]
+
+    assert _run_end(recorder).status is RunEndStatus.STOPPED
+
+
+async def test_a_suspend_on_the_last_turn_still_suspends():
+    llm = _llm([_calls("pause")])
+    agent = Agent(llm=llm, tools=[_PauseTool()], max_turns=1)
+    context, recorder = _context()
+
+    [m async for m in agent.run(context)]
+
+    assert _run_end(recorder).status is RunEndStatus.SUSPENDED

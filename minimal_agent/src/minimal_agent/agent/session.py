@@ -24,6 +24,7 @@ from .context import Context
 from .message_store import MessageStore
 from .scope import RecordedScope
 from .sinks import BlobStore
+from .wakeup import WakeupFacet
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +250,7 @@ class SessionManager:
         behavior_prompt: str | None = None,
         context_sources: list[ContextSource] | None = None,
         context_cls: type[Context] = Context,
+        wakeup: WakeupFacet | None = None,
     ) -> Session:
         """Resume an existing session from disk.
 
@@ -264,6 +266,8 @@ class SessionManager:
         (SESSION sources re-gather at the resumed context's first
         assemble()), so sessions predating workspace_root persistence
         degrade to no gathering.
+
+        wakeup becomes the view's wakeup facet; see SessionView.wakeup.
         """
         session_dir = self._base_dir / session_id
         meta = self.read_meta(session_id)
@@ -291,6 +295,7 @@ class SessionManager:
             context_sources=context_sources,
             workspace_root=(Path(meta.workspace_root) if meta.workspace_root else None),
             context_cls=context_cls,
+            wakeup=wakeup,
         )
         scope.events.emit(
             SessionLoaded(

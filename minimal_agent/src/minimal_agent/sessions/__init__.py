@@ -4,10 +4,19 @@ feed of what each agent does."""
 from .client import SessionBusyError, SessionClient, SessionState
 from .feed import MemoryFeed, SessionEvent, SessionEventType, SessionFeed
 from .inbox import Inbox, StopRequests
-from .items import Claim, InboxItem, InboxKind, ItemStatus, PendingItem, StoredItem
+from .items import (
+    Claim,
+    InboxItem,
+    InboxKind,
+    ItemStatus,
+    PendingItem,
+    StoredItem,
+    WakeupSlot,
+)
 from .local_inbox import FolderInUseError, LocalInbox
 from .local_worker import LocalWorker
 from .owners import SessionNotFoundError, UnknownAgentError
+from .wakeup import InboxWakeup
 from .worker import Worker
 
 __all__ = [
@@ -16,6 +25,7 @@ __all__ = [
     "Inbox",
     "InboxItem",
     "InboxKind",
+    "InboxWakeup",
     "ItemStatus",
     "LocalInbox",
     "LocalWorker",
@@ -31,5 +41,6 @@ __all__ = [
     "StopRequests",
     "StoredItem",
     "UnknownAgentError",
+    "WakeupSlot",
     "Worker",
 ]

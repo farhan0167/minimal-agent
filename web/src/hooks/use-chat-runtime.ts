@@ -224,6 +224,14 @@ export function useChatRuntime(
     [state.queue, send, sessionId],
   );
 
+  const wakeupId = state.wakeup?.id;
+  const cancelWakeup = useCallback(() => {
+    if (!wakeupId) return;
+    cancelItem(sessionId, wakeupId).catch((err) =>
+      console.warn("Couldn't cancel the wake-up.", err),
+    );
+  }, [sessionId, wakeupId]);
+
   const attachments = useMemo(
     () =>
       new CompositeAttachmentAdapter([
@@ -245,5 +253,10 @@ export function useChatRuntime(
     adapters: { attachments },
   });
 
-  return { runtime, isLoaded: loadedSessionId === sessionId };
+  return {
+    runtime,
+    isLoaded: loadedSessionId === sessionId,
+    wakeup: state.wakeup,
+    cancelWakeup,
+  };
 }

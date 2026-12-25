@@ -7,10 +7,11 @@ from datetime import datetime
 
 from ..agent import Agent
 from ..llm.types import ContentPart, Message, ReasoningEffort
-from .feed import SessionEvent, SessionEventType, SessionFeed
+from .feed import SessionEvent, SessionFeed, publish_cancelled, publish_queued
 from .inbox import Inbox
 from .items import InboxItem, InboxKind, PendingItem
 from .owners import create_session, find_owner
+from .wakeup import InboxWakeup
 
 
 class SessionBusyError(RuntimeError):
@@ -92,10 +93,12 @@ class SessionClient:
         )
 
     async def stop(self, session_id: str) -> None:
-        """End the current run once its running tool calls finish. Queued
-        messages and reminders stay queued."""
+        """End the current run once its running tool calls finish, and
+        cancel the wake-up the agent booked with the sleep tool. Queued
+        messages, notifications and remind() reminders stay queued."""
         find_owner(self.agents, session_id)
         await self.inbox.request_stop(session_id)
+        await InboxWakeup(self.inbox, self.feed, session_id).cancel()
 
     async def cancel(self, item_id: str) -> bool:
         """Take back something send(), notify() or remind() queued, before
@@ -103,9 +106,7 @@ class SessionClient:
         item = await self.inbox.cancel(item_id)
         if item is None:
             return False
-        await self.feed.publish(
-            item.session_id, SessionEventType.ITEM_CANCELLED, {"item_id": item.id}
-        )
+        await publish_cancelled(self.feed, item)
         return True
 
     async def pending(self, session_id: str) -> list[PendingItem]:
@@ -169,9 +170,5 @@ class SessionClient:
         )
         item_id, stored = await self.inbox.put(item)
         if stored:
-            data = {
-                "item_id": item_id,
-                **item.model_dump(mode="json", include={"kind", "content", "run_at"}),
-            }
-            await self.feed.publish(session_id, SessionEventType.ITEM_QUEUED, data)
+            await publish_queued(self.feed, item_id, item)
         return item_id

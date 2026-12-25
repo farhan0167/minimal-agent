@@ -23,7 +23,10 @@ export function ChatPanel({ sessionId, agent }: ChatPanelProps) {
     reasoningRef.current = reasoning;
   }, [reasoning]);
 
-  const { runtime, isLoaded } = useChatRuntime(sessionId, reasoningRef);
+  const { runtime, isLoaded, wakeup, cancelWakeup } = useChatRuntime(
+    sessionId,
+    reasoningRef,
+  );
   const [toolUIs, setToolUIs] = useState<ReturnType<typeof buildToolUIs>>([]);
 
   useEffect(() => {
@@ -47,7 +50,12 @@ export function ChatPanel({ sessionId, agent }: ChatPanelProps) {
       ))}
 
       <div className="h-full min-h-0">
-        <Thread reasoning={reasoning} onReasoningChange={setReasoning} />
+        <Thread
+          reasoning={reasoning}
+          onReasoningChange={setReasoning}
+          wakeup={wakeup}
+          onCancelWakeup={cancelWakeup}
+        />
       </div>
     </AssistantRuntimeProvider>
   );

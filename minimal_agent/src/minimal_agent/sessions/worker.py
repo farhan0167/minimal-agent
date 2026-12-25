@@ -13,6 +13,7 @@ from .feed import SessionEventType, SessionFeed
 from .inbox import Inbox
 from .items import Claim, InboxKind, StoredItem
 from .owners import open_session
+from .wakeup import InboxWakeup
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,10 @@ class Worker:
             await self.inbox.complete(claim)
 
     async def run_turn(self, claim: Claim) -> None:
-        agent, session = await open_session(self.agents, claim.session_id)
+        wakeup = InboxWakeup(self.inbox, self.feed, claim.session_id)
+        agent, session = await open_session(
+            self.agents, claim.session_id, wakeup=wakeup
+        )
         await self.add_to_transcript(claim, session)
         if needs_reply(session):
             await self.run_agent(claim, agent, session)
@@ -92,9 +96,15 @@ class Worker:
 
         A stop request ends the run at its next step. If it comes while the
         model is still writing, the reply is cut off there and saved with
-        INTERRUPTED_RESPONSE_MARKER. A running tool is never cut off."""
+        INTERRUPTED_RESPONSE_MARKER. A running tool is never cut off. A
+        stop also cancels a wake-up booked during the run, except when the
+        worker itself is shutting down.
+
+        A run a tool suspends ends with status suspended; the item that
+        resumes the session, such as the wake-up, starts the next one."""
         session_id = claim.session_id
         queue = InboxQueue(self.inbox, claim, self.feed)
+        suspend = asyncio.Event()
         usage = Usage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
 
         def add_usage(call_usage: Usage) -> None:
@@ -116,6 +126,7 @@ class Worker:
                     on_usage=add_usage,
                     queue=queue,
                     stop=stop,
+                    suspend=suspend,
                     **thinking_settings(claim),
                 )
                 cut_off_text = await self.publish_run(claim, run, queue, stop)
@@ -130,15 +141,18 @@ class Worker:
                 )
                 return
             if cut_off_text is None:
-                status = end_status(session, stop)
+                status = end_status(session, stop, suspend)
             else:
                 reply = interrupted_reply(cut_off_text)
                 session.context.add(reply)
                 await self.publish_output(claim, reply)
                 status = RunEndStatus.STOPPED
 
-        if status == RunEndStatus.STOPPED and self.stopping.is_set():
-            self.cut_short.add(session_id)
+        if status == RunEndStatus.STOPPED:
+            if self.stopping.is_set():
+                self.cut_short.add(session_id)
+            else:
+                await InboxWakeup(self.inbox, self.feed, session_id).cancel()
         await self.publish_run_ended(claim, status, usage)
 
     async def publish_run(
@@ -213,11 +227,15 @@ def needs_reply(session: Session) -> bool:
     return not (last.role == Role.ASSISTANT and not last.tool_calls)
 
 
-def end_status(session: Session, stop: asyncio.Event) -> RunEndStatus:
+def end_status(
+    session: Session, stop: asyncio.Event, suspend: asyncio.Event
+) -> RunEndStatus:
     if not needs_reply(session):
         return RunEndStatus.COMPLETED
     if stop.is_set():
         return RunEndStatus.STOPPED
+    if suspend.is_set():
+        return RunEndStatus.SUSPENDED
     return RunEndStatus.MAX_TURNS
 
 

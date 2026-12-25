@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Protocol
 
+from .items import InboxItem, StoredItem
+
 
 class SessionEventType(StrEnum):
     ITEM_QUEUED = "item.queued"
@@ -97,3 +99,17 @@ class MemoryFeed:
 
     def _changed_event(self, session_id: str) -> asyncio.Event:
         return self._changed.setdefault(session_id, asyncio.Event())
+
+
+async def publish_queued(feed: SessionFeed, item_id: str, item: InboxItem) -> None:
+    data = {
+        "item_id": item_id,
+        **item.model_dump(mode="json", include={"kind", "content", "run_at", "slot"}),
+    }
+    await feed.publish(item.session_id, SessionEventType.ITEM_QUEUED, data)
+
+
+async def publish_cancelled(feed: SessionFeed, item: StoredItem) -> None:
+    await feed.publish(
+        item.session_id, SessionEventType.ITEM_CANCELLED, {"item_id": item.id}
+    )
