@@ -7,11 +7,20 @@ view carries NoWakeup.
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Protocol
 
 
 class WakeupUnavailable(RuntimeError):
     """This host can't resume the session later."""
+
+
+class WakeupSlot(StrEnum):
+    """A session has at most one booked wake-up per slot: booking a new one
+    replaces the old."""
+
+    SLEEP = "sleep"
+    REPLY_TIMEOUT = "reply_timeout"
 
 
 @dataclass(frozen=True)
@@ -22,25 +31,38 @@ class Wakeup:
 
 
 class WakeupFacet(Protocol):
-    """One booked wake-up per session. When it is due, the session's agent
-    runs again and gets the note back."""
+    """When a booked wake-up is due, the session's agent runs again and gets
+    the note back. SLEEP is the sleep tool's; REPLY_TIMEOUT is ask_user's,
+    and the user's next message cancels it."""
 
-    async def schedule(self, at: datetime, note: str) -> Wakeup:
-        """Book a wake-up at `at` (timezone-aware), replacing any booked one."""
+    available: bool
+    """Whether this host can resume the session later."""
+
+    async def schedule(
+        self, at: datetime, note: str, slot: WakeupSlot = WakeupSlot.SLEEP
+    ) -> Wakeup:
+        """Book a wake-up at `at` (timezone-aware), replacing the slot's
+        booked one."""
         ...
 
-    async def cancel(self) -> bool:
-        """Cancel the booked wake-up. False if none was booked."""
+    async def cancel(self, slot: WakeupSlot = WakeupSlot.SLEEP) -> bool:
+        """Cancel the slot's booked wake-up. False if none was booked."""
         ...
 
-    async def pending(self) -> Wakeup | None: ...
+    async def pending(self) -> Wakeup | None:
+        """The SLEEP slot's booked wake-up."""
+        ...
 
 
 class NoWakeup:
-    async def schedule(self, at: datetime, note: str) -> Wakeup:
+    available = False
+
+    async def schedule(
+        self, at: datetime, note: str, slot: WakeupSlot = WakeupSlot.SLEEP
+    ) -> Wakeup:
         raise WakeupUnavailable("This host can't resume the session later.")
 
-    async def cancel(self) -> bool:
+    async def cancel(self, slot: WakeupSlot = WakeupSlot.SLEEP) -> bool:
         return False
 
     async def pending(self) -> Wakeup | None:

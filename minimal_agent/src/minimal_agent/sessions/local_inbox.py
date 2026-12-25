@@ -73,7 +73,10 @@ class LocalInbox:
     async def put(self, item: InboxItem) -> tuple[str, bool]:
         if item.dedupe_key and (existing := self._find_key(item.dedupe_key)):
             return existing, False
-        if item.slot and (old := self._in_slot(item.session_id, item.slot)):
+        replaces = item.slot
+        if item.kind == InboxKind.USER:
+            replaces = WakeupSlot.REPLY_TIMEOUT
+        if replaces and (old := self._in_slot(item.session_id, replaces)):
             self._cancel(item.session_id, old)
         stored = StoredItem(**dict(item))
         self._items.setdefault(item.session_id, []).append(stored)

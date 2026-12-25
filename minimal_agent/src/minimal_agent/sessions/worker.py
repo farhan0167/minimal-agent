@@ -97,11 +97,12 @@ class Worker:
         A stop request ends the run at its next step. If it comes while the
         model is still writing, the reply is cut off there and saved with
         INTERRUPTED_RESPONSE_MARKER. A running tool is never cut off. A
-        stop also cancels a wake-up booked during the run, except when the
+        stop also cancels wake-ups booked during the run, except when the
         worker itself is shutting down.
 
         A run a tool suspends ends with status suspended; the item that
-        resumes the session, such as the wake-up, starts the next one."""
+        resumes the session, such as the wake-up or the user's reply,
+        starts the next one."""
         session_id = claim.session_id
         queue = InboxQueue(self.inbox, claim, self.feed)
         suspend = asyncio.Event()
@@ -152,7 +153,7 @@ class Worker:
             if self.stopping.is_set():
                 self.cut_short.add(session_id)
             else:
-                await InboxWakeup(self.inbox, self.feed, session_id).cancel()
+                await InboxWakeup(self.inbox, self.feed, session_id).cancel_all()
         await self.publish_run_ended(claim, status, usage)
 
     async def publish_run(

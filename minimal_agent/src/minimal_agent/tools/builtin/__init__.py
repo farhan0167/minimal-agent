@@ -9,6 +9,7 @@ rather than by layout:
 `_filesystem` and `_tavily` are shared helpers, not tools — not exported.
 """
 
+from .ask_user import AskUnavailable, AskUser, AskUserInput
 from .edit_file import EditFile, EditFileInput
 from .glob import Glob, GlobInput
 from .grep import Grep, GrepInput
@@ -22,6 +23,9 @@ from .web_search import WebSearch, WebSearchInput
 from .write_file import WriteFile, WriteFileInput
 
 __all__ = [
+    "AskUnavailable",
+    "AskUser",
+    "AskUserInput",
     "CancelSleep",
     "CancelSleepInput",
     "EditFile",

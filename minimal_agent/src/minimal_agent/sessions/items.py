@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
 
+from ..agent.wakeup import WakeupSlot
 from ..llm.types import ContentPart, Message, ReasoningEffort, Role
 
 
@@ -14,13 +15,6 @@ class InboxKind(StrEnum):
     USER = "user"
     REMINDER = "reminder"
     NOTIFICATION = "notification"
-
-
-class WakeupSlot(StrEnum):
-    """A session has at most one pending REMINDER item per slot: putting a
-    new one cancels the old."""
-
-    SLEEP = "sleep"
 
 
 class ItemStatus(StrEnum):

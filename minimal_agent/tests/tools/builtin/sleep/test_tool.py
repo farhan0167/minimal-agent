@@ -138,7 +138,8 @@ async def test_sleep_refuses_more_than_a_year():
         Sleep(), ctx, until=(now() + timedelta(days=400)).isoformat(), note="x"
     )
 
-    assert result == "validation failed: Can't sleep for more than a year."
+    assert result.startswith("validation failed:")
+    assert result.endswith("is more than a year from now.")
 
 
 async def test_sleep_seconds_are_30_to_a_day():

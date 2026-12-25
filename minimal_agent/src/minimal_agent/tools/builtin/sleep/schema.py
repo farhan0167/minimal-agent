@@ -2,6 +2,8 @@
 
 from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
+from .._wake_time import forgive_near_misses
+
 
 class SleepInput(BaseModel):
     """Pause and carry on later. Use it while waiting on something slow,
@@ -27,13 +29,9 @@ class SleepInput(BaseModel):
         ..., description="What to do when you wake. You get it back then."
     )
 
-    @field_validator("until", "seconds", mode="before")
-    @classmethod
-    def _forgive_near_misses(cls, value):
-        """Read "" and 0 as not given, and drop quotes around a time."""
-        if isinstance(value, str):
-            value = value.strip().strip('"')
-        return None if value in ("", 0) else value
+    _forgive_near_misses = field_validator("until", "seconds", mode="before")(
+        forgive_near_misses
+    )
 
 
 class CancelSleepInput(BaseModel):

@@ -141,6 +141,20 @@ async def test_an_item_in_a_taken_slot_replaces_the_old_one(inbox):
     assert len(await inbox.pending("s2")) == 1
 
 
+async def test_a_user_item_cancels_the_reply_timeout_only(inbox):
+    await inbox.put(wakeup("check the deploy"))
+    timeout = wakeup("no reply")
+    timeout.slot = WakeupSlot.REPLY_TIMEOUT
+    await inbox.put(timeout)
+
+    await inbox.put(user("staging"))
+
+    assert [(i.slot, i.content) for i in await inbox.pending("s1")] == [
+        (None, "staging"),
+        (WakeupSlot.SLEEP, "check the deploy"),
+    ]
+
+
 async def test_cancel_slot_cancels_the_pending_item_in_it(inbox):
     item_id, _ = await inbox.put(wakeup("check"))
     await inbox.put(user("hi"))

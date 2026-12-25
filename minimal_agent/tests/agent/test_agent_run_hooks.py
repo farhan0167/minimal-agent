@@ -1,4 +1,4 @@
-"""Agent.run(queue=..., stop=..., suspend=...)."""
+"""Agent.run(queue=..., stop=..., suspend=..., ask_callback=...)."""
 
 import asyncio
 from unittest.mock import AsyncMock
@@ -65,6 +65,14 @@ class _PauseTool(BaseTool[_EmptyInput, str]):
     async def invoke(self, args: _EmptyInput, ctx: ToolContext) -> str:
         ctx.suspend.set()
         return "paused"
+
+
+class _AskTool(BaseTool[_EmptyInput, str]):
+    name = "ask"
+    input_schema = _EmptyInput
+
+    async def invoke(self, args: _EmptyInput, ctx: ToolContext) -> str:
+        return await ctx.ask_callback("Staging or prod?", ["staging", "prod"], False)
 
 
 class _RecorderSink:
@@ -358,3 +366,16 @@ async def test_a_suspend_on_the_last_turn_still_suspends():
     [m async for m in agent.run(context)]
 
     assert _run_end(recorder).status is RunEndStatus.SUSPENDED
+
+
+async def test_ask_callback_reaches_the_tools():
+    llm = _llm([_calls("ask"), _answer("deploying to staging")])
+    agent = Agent(llm=llm, tools=[_AskTool()])
+    context, _ = _context()
+
+    async def ask_callback(question: str, options: list[str], multiple: bool) -> str:
+        return f"{options[0]}, please"
+
+    yielded = [m async for m in agent.run(context, ask_callback=ask_callback)]
+
+    assert yielded[1].content == "staging, please"

@@ -20,6 +20,11 @@ if TYPE_CHECKING:
 # Signature: (tool_name, description_of_what_it_wants_to_do) → allowed?
 PermissionCallback = Callable[[str, str], Awaitable[bool]]
 
+# Signature: (question, options, multiple) → the user's answer; with
+# multiple, the picked options joined by ", ". For hosts where the user is
+# right there, such as a terminal.
+AskCallback = Callable[[str, list[str], bool], Awaitable[str]]
+
 
 def _bare_session() -> "SessionView":
     # Deferred import: tools/ must not import from agent/ at module level
@@ -40,6 +45,9 @@ class ToolContext:
     """
 
     permission_callback: Optional[PermissionCallback] = field(default=None)
+    # Set by a host that can ask the user and wait for the answer; ask_user
+    # uses it. Without one, ask_user pauses the session instead.
+    ask_callback: Optional[AskCallback] = field(default=None)
     # The session this tool call is running in, as seen from inside: the
     # workspace root, the conversation so far (ctx.session.transcript), a
     # per-session directory to remember things in (ctx.session.state_dir),

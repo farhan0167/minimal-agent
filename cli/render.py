@@ -144,6 +144,24 @@ def print_info(msg: str) -> None:
     console.print(f"[dim]{msg}[/dim]")
 
 
+def prompt_question(question: str, options: list[str], multiple: bool) -> str:
+    """Ask the user the agent's question. Numbers pick options (several,
+    such as 1,3, when multiple is set); anything else is the answer as
+    typed."""
+    console.print(f"  [bold cyan]? {question}[/bold cyan]")
+    for number, option in enumerate(options, 1):
+        console.print(f"    {number}. {option}")
+    label = "Answer (e.g. 1,3)" if multiple else "Answer"
+    try:
+        answer = console.input(f"  [bold]{label}:[/bold] ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return "(no answer)"
+    picks = [part.strip() for part in answer.split(",")] if multiple else [answer]
+    if all(p.isdigit() and 1 <= int(p) <= len(options) for p in picks):
+        return ", ".join(options[int(p) - 1] for p in picks)
+    return answer
+
+
 def prompt_permission(tool_name: str, description: str) -> bool:
     """Ask the user for permission to run a tool. Returns True if allowed."""
     console.print(f"  [bold yellow]⚠ {description}[/bold yellow]")

@@ -29,7 +29,7 @@ from ..tools import ToolContext, dispatch
 from ..tools.base import BaseTool
 from ..tools.builtin.skill import SkillTool
 from ..tools.builtin.sleep import Sleep
-from ..tools.context import PermissionCallback
+from ..tools.context import AskCallback, PermissionCallback
 from .context import Context
 from .queue import MessageQueue
 from .session import (
@@ -287,6 +287,7 @@ class Agent:
         stream: bool = False,
         on_usage: Optional[OnUsageCallback] = None,
         permission_callback: Optional[PermissionCallback] = None,
+        ask_callback: AskCallback | None = None,
         queue: MessageQueue | None = None,
         stop: asyncio.Event | None = None,
         suspend: asyncio.Event | None = None,
@@ -318,6 +319,9 @@ class Agent:
         Callbacks:
             on_usage: Called with the Usage from each LLM API call.
             permission_callback: Called when a tool requires user confirmation.
+            ask_callback: Called by ask_user to ask the user and wait for the
+                answer, where the user is right there (a terminal). Without
+                it, ask_user pauses the session (see suspend).
 
         Run hooks (for hosts that serve a session while it runs):
             queue: Messages that arrive while the run is going, such as a
@@ -381,6 +385,7 @@ class Agent:
             for turn in range(self._max_turns):
                 tool_ctx = ToolContext(
                     permission_callback=permission_callback,
+                    ask_callback=ask_callback,
                     session=context.session,
                     suspend=suspend,
                 )

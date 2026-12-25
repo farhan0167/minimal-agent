@@ -94,11 +94,12 @@ class SessionClient:
 
     async def stop(self, session_id: str) -> None:
         """End the current run once its running tool calls finish, and
-        cancel the wake-up the agent booked with the sleep tool. Queued
-        messages, notifications and remind() reminders stay queued."""
+        cancel the wake-ups the agent booked: its sleep and the timeout of
+        a question it asked. Queued messages, notifications and remind()
+        reminders stay queued."""
         find_owner(self.agents, session_id)
         await self.inbox.request_stop(session_id)
-        await InboxWakeup(self.inbox, self.feed, session_id).cancel()
+        await InboxWakeup(self.inbox, self.feed, session_id).cancel_all()
 
     async def cancel(self, item_id: str) -> bool:
         """Take back something send(), notify() or remind() queued, before

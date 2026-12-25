@@ -5,7 +5,7 @@ from .queue import MessageQueue
 from .scope import NullScope, RecordedScope, Scope
 from .session import Session, SessionConfigMismatchError, SessionManager, SessionMeta
 from .view import SessionView, Transcript
-from .wakeup import NoWakeup, Wakeup, WakeupFacet, WakeupUnavailable
+from .wakeup import NoWakeup, Wakeup, WakeupFacet, WakeupSlot, WakeupUnavailable
 
 __all__ = [
     "Agent",
@@ -25,5 +25,6 @@ __all__ = [
     "Transcript",
     "Wakeup",
     "WakeupFacet",
+    "WakeupSlot",
     "WakeupUnavailable",
 ]

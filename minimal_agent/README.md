@@ -269,7 +269,7 @@ asyncio.run(main())
 | `send(session_id, content)` | A message from a person. Mid-run, the agent sees it after its current tool calls |
 | `notify(session_id, text)` | Something that happened outside (CI, a payment). Tagged so the model knows no person wrote it; waits for the current run |
 | `remind(session_id, text, at=)` | Delivered at a set time (timezone-aware), tagged as a reminder |
-| `stop(session_id)` | End the current run, and cancel a wake-up the agent booked with `sleep`. A reply being written is cut off and saved as interrupted; a running tool call finishes first |
+| `stop(session_id)` | End the current run, and cancel the wake-ups the agent booked (its `sleep`, and the time limit of an `ask_user`). A reply being written is cut off and saved as interrupted; a running tool call finishes first |
 | `cancel(item_id)` | Take back something queued before the agent sees it |
 | `pending(session_id)` | What's waiting, including reminders not yet due |
 | `transcript(session_id)` | The saved conversation |
@@ -299,6 +299,22 @@ agents = {
 - Each run, the agent is told the time now and about its booked wake-up, so it can write an exact time and drop a wake-up it no longer needs.
 - `pending()` lists the wake-up as a reminder with `slot="sleep"`; `cancel()` on its id cancels it.
 - Only a worker can resume a session later. Under `agent.run()` alone, in the CLI, or in a sub-agent, `sleep` returns a tool error.
+
+### Letting the agent ask you
+
+Give a hosted agent the `AskUser` tool and it can ask you something only you can answer, then wait for the reply:
+
+```python
+from minimal_agent.tools.builtin import AskUser, CancelSleep, Sleep
+
+agents = {
+    "support": Agent(llm, tools=[Sleep(), CancelSleep(), AskUser()], prompt="You answer support questions.", workspace_root=Path.cwd()),
+}
+```
+
+`ask_user` takes a question and up to four options; the web UI shows them as buttons, or as checkboxes when the agent sets `multiple` (the picks arrive joined by ", "). An "Other…" field is always there for an answer of your own. The run ends with status `suspended`, and your reply, a normal `send()`, starts the next run. To wait only so long, the agent gives `wait_until` or `wait_seconds` and says in `if_no_reply` what it will do then. If no reply comes in time, it is woken with a reminder that repeats the question and its plan. Your reply cancels that time limit; a booked sleep stays booked.
+
+Where the user is right there, pass `ask_callback` to `agent.run()`: an `async (question, options, multiple) -> answer` function. `ask_user` then asks through it and gets the answer as its result, with no pause. The CLI does this. With neither a worker nor a callback, as in a sub-agent, `ask_user` returns a tool error.
 
 ### The server
 
@@ -384,6 +400,7 @@ Tools are how the agent interacts with the world. Each tool is a class that inhe
 | `Grep` | Search file contents using ripgrep |
 | `Glob` | Find files by name pattern |
 | `Sleep`, `CancelSleep` | Pause a hosted session until a set time, then carry on (see [Letting the agent sleep](#letting-the-agent-sleep)) |
+| `AskUser` | Ask the user a question and wait for the answer (see [Letting the agent ask you](#letting-the-agent-ask-you)) |
 
 ### MCP tools
 

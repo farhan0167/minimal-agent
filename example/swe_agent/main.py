@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 
 from minimal_agent import LLM, Agent, App
 from minimal_agent.tools.builtin import (
+    AskUser,
     CancelSleep,
     EditFile,
     Glob,
@@ -51,6 +52,9 @@ tools = [
     Glob(workspace_root=workspace),
     WebSearch(),
     WebExtract(),
+    Sleep(),
+    CancelSleep(),
+    AskUser(),
 ]
 
 # The spawn_agents tool fans work out to concurrent sub-agents, each with the
@@ -61,11 +65,9 @@ spawn_agents = SpawnAgents(
     workspace_root=workspace,
 )
 
-# sleep lets the agent wait on something slow (CI, a deploy) and carry on
-# later by itself. Only the main agent gets it: sub-agents can't pause.
 agent = Agent(
     llm=llm,
-    tools=[*tools, spawn_agents, Sleep(), CancelSleep()],
+    tools=[*tools, spawn_agents],
     workspace_root=workspace,
 )
 

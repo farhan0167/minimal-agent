@@ -46,9 +46,9 @@ class Inbox(Protocol):
     async def put(self, item: InboxItem) -> tuple[str, bool]:
         """Store the item and wake a worker. Returns (item id, True). If an
         item with the same dedupe_key exists (and wasn't cancelled), stores
-        nothing and returns (that item's id, False). If the item has a
-        slot, the session's pending item in that slot is cancelled in the
-        same step."""
+        nothing and returns (that item's id, False). In the same step, a
+        slotted item cancels the session's pending item in its slot, and a
+        USER item cancels the one in REPLY_TIMEOUT: it is the reply."""
         ...
 
     async def cancel(self, item_id: str) -> StoredItem | None:

@@ -1,5 +1,5 @@
-"""The sleep tool on a session a worker runs: the run suspends, the wake-up
-waits in the inbox, and when it is due the agent carries on."""
+"""Pausing a session a worker runs, with sleep or ask_user: the run
+suspends, and a wake-up or the user's reply starts the next one."""
 
 import asyncio
 from dataclasses import dataclass
@@ -24,7 +24,7 @@ from minimal_agent.sessions import (
 )
 from minimal_agent.sessions.items import utc_now
 from minimal_agent.tools.base import BaseTool
-from minimal_agent.tools.builtin import CancelSleep, Sleep
+from minimal_agent.tools.builtin import AskUser, CancelSleep, Sleep
 from minimal_agent.tools.builtin.sleep.schema import CancelSleepInput
 from minimal_agent.tools.context import ToolContext
 
@@ -33,6 +33,19 @@ from .helpers import Call, HoldTool, ScriptedLLM
 
 def sleep(seconds: int, note: str) -> Call:
     return Call("sleep", {"until": None, "seconds": seconds, "note": note})
+
+
+def ask(question: str, wait_seconds: int | None = None, if_no_reply=None) -> Call:
+    return Call(
+        "ask_user",
+        {
+            "question": question,
+            "options": ["staging", "prod"],
+            "wait_until": None,
+            "wait_seconds": wait_seconds,
+            "if_no_reply": if_no_reply,
+        },
+    )
 
 
 class PressStop(BaseTool[CancelSleepInput, str]):
@@ -79,7 +92,7 @@ def make_setup(tmp_path: Path):
         llm = ScriptedLLM(replies)
         inbox = LocalInbox(base_dir=tmp_path / "sessions")
         inboxes.append(inbox)
-        tools = [Sleep(), CancelSleep(), PressStop(inbox), *extra_tools]
+        tools = [Sleep(), CancelSleep(), AskUser(), PressStop(inbox), *extra_tools]
         agent = Agent(
             llm,
             tools=tools,
@@ -271,3 +284,94 @@ async def test_a_wakeup_survives_a_restart(make_setup, monkeypatch):
 
     transcript = await restarted.client.transcript(sid)
     assert transcript[-1].content == "Deploy #42 is live."
+
+
+async def test_ask_user_waits_for_the_reply(make_setup):
+    setup = make_setup([ask("Deploy to staging or prod?"), "Deploying to staging."])
+    sid = await setup.client.create()
+
+    await setup.client.send(sid, "deploy it")
+    await setup.worker.run_until_idle()
+
+    assert setup.last_status(sid) == RunEndStatus.SUSPENDED
+    assert await setup.client.pending(sid) == []
+    assert len(setup.llm.sent) == 1
+
+    await setup.client.send(sid, "staging")
+    await setup.worker.run_until_idle()
+
+    transcript = await setup.client.transcript(sid)
+    assert [(m.role, m.content) for m in transcript[-3:]] == [
+        (Role.TOOL, "Asked. The reply comes as the user's next message."),
+        (Role.USER, "staging"),
+        (Role.ASSISTANT, "Deploying to staging."),
+    ]
+
+
+async def test_no_reply_in_time_wakes_the_agent(make_setup, monkeypatch):
+    setup = make_setup(
+        [
+            ask("Deploy to staging or prod?", 600, "deploy to staging"),
+            "Went with staging.",
+        ]
+    )
+    sid = await setup.client.create()
+    await setup.client.send(sid, "deploy it")
+    await setup.worker.run_until_idle()
+
+    [timeout] = await setup.client.pending(sid)
+    assert (timeout.kind, timeout.slot) == (
+        InboxKind.REMINDER,
+        WakeupSlot.REPLY_TIMEOUT,
+    )
+
+    time_passes(monkeypatch, timedelta(minutes=11))
+    await setup.worker.run_until_idle()
+
+    transcript = await setup.client.transcript(sid)
+    assert [(m.role, m.content) for m in transcript[-2:]] == [
+        (
+            Role.USER,
+            "<reminder>\nNo reply to your question: Deploy to staging or prod?\n"
+            "You planned: deploy to staging\n</reminder>",
+        ),
+        (Role.ASSISTANT, "Went with staging."),
+    ]
+
+
+async def test_a_reply_cancels_the_timeout_but_keeps_a_sleep(make_setup):
+    setup = make_setup(
+        [
+            sleep(3600, "check the deploy"),
+            ask("Deploy to staging or prod?", 600, "deploy to staging"),
+            "Staging it is.",
+        ]
+    )
+    sid = await setup.client.create()
+    await setup.client.send(sid, "deploy, then check on it")
+    await setup.worker.run_until_idle()
+    await setup.client.send(sid, "deploy where?")
+    await setup.worker.run_until_idle()
+    assert {i.slot for i in await setup.client.pending(sid)} == {
+        WakeupSlot.SLEEP,
+        WakeupSlot.REPLY_TIMEOUT,
+    }
+
+    await setup.client.send(sid, "staging")
+    await setup.worker.run_until_idle()
+
+    [left] = await setup.client.pending(sid)
+    assert (left.slot, left.content) == (WakeupSlot.SLEEP, "check the deploy")
+
+
+async def test_stop_cancels_the_reply_timeout_too(make_setup):
+    setup = make_setup([sleep(3600, "check"), ask("Where?", 600, "staging")])
+    sid = await setup.client.create()
+    await setup.client.send(sid, "go")
+    await setup.worker.run_until_idle()
+    await setup.client.send(sid, "and?")
+    await setup.worker.run_until_idle()
+
+    await setup.client.stop(sid)
+
+    assert await setup.client.pending(sid) == []
