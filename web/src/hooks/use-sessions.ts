@@ -4,6 +4,26 @@ import * as sessionsApi from "../api/sessions";
 import { removeSessionTitle } from "../lib/session-titles";
 
 const ACTIVE_SESSION_KEY = "minimal-agent.active-session";
+const SESSION_PATH = /^\/session\/([^/]+)\/?$/;
+
+function sessionInUrl(): string | null {
+  const match = SESSION_PATH.exec(window.location.pathname);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+/** Show the session in the address bar, as /session/<id>. Switching from
+ *  one session to another adds a history entry, so Back returns to the one
+ *  before; showing the first session or clearing it doesn't. */
+function showSessionInUrl(sessionId: string | null) {
+  const current = sessionInUrl();
+  if (current === sessionId) return;
+  const path = sessionId ? `/session/${encodeURIComponent(sessionId)}` : "/";
+  if (current && sessionId) {
+    window.history.pushState(null, "", path);
+  } else {
+    window.history.replaceState(null, "", path);
+  }
+}
 
 interface UseSessionsReturn {
   sessions: Session[];
@@ -18,20 +38,27 @@ interface UseSessionsReturn {
 
 export function useSessions(): UseSessionsReturn {
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(() =>
-    localStorage.getItem(ACTIVE_SESSION_KEY),
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(
+    () => sessionInUrl() ?? localStorage.getItem(ACTIVE_SESSION_KEY),
   );
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Survive page refreshes: remember the selection across visits.
   useEffect(() => {
+    showSessionInUrl(activeSessionId);
     if (activeSessionId) {
       localStorage.setItem(ACTIVE_SESSION_KEY, activeSessionId);
     } else {
       localStorage.removeItem(ACTIVE_SESSION_KEY);
     }
   }, [activeSessionId]);
+
+  useEffect(() => {
+    const followUrl = () => setActiveSessionId(sessionInUrl());
+    window.addEventListener("popstate", followUrl);
+    return () => window.removeEventListener("popstate", followUrl);
+  }, []);
 
   const activeSession =
     sessions.find((s) => s.session_id === activeSessionId) ?? null;

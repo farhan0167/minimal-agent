@@ -868,6 +868,24 @@ def test_bundled_ui_served_at_root(tmp_path, monkeypatch):
         assert client.get("/api/health").status_code == 200
 
 
+def test_a_session_page_gets_the_ui(tmp_path, monkeypatch):
+    import minimal_agent.server.app as server_app
+
+    static = tmp_path / "static"
+    static.mkdir()
+    (static / "index.html").write_text("<html><body>bundled ui</body></html>")
+    monkeypatch.setattr(server_app, "_STATIC_DIR", static)
+
+    with TestClient(make_app(tmp_path)) as client:
+        page = client.get("/session/20261225-185236-846b")
+        assert (page.status_code, page.text) == (
+            200,
+            static.joinpath("index.html").read_text(),
+        )
+        assert client.get("/sessions/x").status_code == 404
+        assert client.get("/nope").status_code == 404
+
+
 def test_user_lifespan_composes(tmp_path, monkeypatch):
     _without_static(monkeypatch, tmp_path)
     from contextlib import asynccontextmanager

@@ -15,11 +15,13 @@ routes with @app.get(...), middleware, dependencies, and
 """
 
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
+from starlette.types import Scope
 
 from ..agent import Agent, SessionManager
 from ..config import settings
@@ -27,6 +29,17 @@ from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
 from .routes import api_router
 
 _STATIC_DIR = Path(__file__).parent / "static"
+
+
+class _WebUI(StaticFiles):
+    """The bundled web UI. /session/<id> is a page of the UI, not a file,
+    so it gets index.html."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        if PurePath(path).parts[:1] == ("session",):
+            path = "index.html"
+        return await super().get_response(path, scope)
+
 
 _FALLBACK_HTML = """<!doctype html>
 <html>
@@ -133,7 +146,7 @@ class App(FastAPI):
             return
         self._ui_mounted = True
         if (_STATIC_DIR / "index.html").is_file():
-            self.mount("/", StaticFiles(directory=_STATIC_DIR, html=True), name="ui")
+            self.mount("/", _WebUI(directory=_STATIC_DIR, html=True), name="ui")
         else:
 
             async def fallback(request):
