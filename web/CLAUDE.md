@@ -17,17 +17,19 @@ Vite proxies `/api/*` to `http://localhost:8000` (prefix preserved — the backe
 
 ## Architecture
 
-This is a React + TypeScript chat frontend for the `minimal-agent` project. It uses `@assistant-ui/react` as the chat UI framework with a custom `LocalRuntime` adapter that streams messages via SSE from a FastAPI backend.
+This is a React + TypeScript chat frontend for the `minimal-agent` project. It uses `@assistant-ui/react` as the chat UI framework with an `ExternalStoreRuntime`: the page holds the thread itself and keeps it in step with the server's per-session event stream (SSE).
 
 ### Key layers
 
-- **`api/`** — HTTP and SSE client functions. `client.ts` provides `apiFetch` (base URL + error handling wrapper). `chat.ts` streams agent responses as SSE via `sendMessage` async generator. `sessions.ts` handles CRUD for chat sessions.
-- **`lib/sse.ts`** — Pure async generator that parses raw SSE text streams into typed `SSEEvent` objects (event types: `delta`, `assistant`, `tool_result`, `error`, `done`). `delta` carries streamed assistant text token-by-token; the following `assistant` event carries the committed full text (authoritative).
-- **`hooks/use-chat-runtime.ts`** — The central integration layer. Converts flat server message history into assistant-ui's `ThreadMessageLike` format (merging assistant+tool messages into single turns), and wires up the SSE streaming adapter for `useLocalRuntime`.
+- **`api/`** — HTTP and SSE client functions. `client.ts` provides `apiFetch` (base URL + error handling wrapper). `chat.ts`: `sendMessage` (queues a message, returns its item id), `getSessionState`, `watchSession` (async generator over the event stream), `stopSession`, `cancelItem`. `sessions.ts` handles CRUD for chat sessions; `deleteSession` stops a running agent first (the server answers 409 until the run ends).
+- **`lib/sse.ts`** — Pure async generator that parses the event stream into `SessionEvent` objects (`types/message.ts`). Each SSE message's data is the whole event: `{seq, type, run_id, data}`.
+- **`lib/chat-state.ts`** — `chatReducer`: folds a `GET /messages` snapshot (`loaded`) and the events after its `seq` into `ChatState` — the saved transcript, the queue of messages the agent hasn't seen, `running`, and the draft (what the model is writing; the `assistant` event that follows replaces it).
+- **`lib/thread.ts`** — `toThread(state)`: the saved transcript as assistant-ui messages (assistant + tool messages between two typed user messages become ONE turn), plus the draft and the last error on the current turn. Ids come from transcript positions so messages stay mounted as the transcript grows.
+- **`hooks/use-chat-runtime.ts`** — The integration layer. `followSession` loads the state, watches events after its `seq`, and on a dropped stream loads again. Wires `useExternalStoreRuntime`: every send goes through its `queue` adapter (POST; shown queued until `item.delivered`), cancel is POST `/stop`, removing a queued item is `DELETE /items/{id}`.
 - **`hooks/use-sessions.ts`** — Session state management (list, create, select, delete).
-- **`components/chat/`** — The chat surface, built directly on `@assistant-ui/react` primitives (no prebuilt/styled vendor components). `Thread.tsx` owns the shell (viewport, message list, sticky composer footer); `Composer.tsx`/`EditComposer.tsx` the input forms; `AssistantMessage.tsx`/`UserMessage.tsx` the per-role message bodies via `MessagePrimitive.Parts` slots (`Text`, `Reasoning`, `Image`); `MarkdownText.tsx` the markdown renderer (`MarkdownTextPrimitive` + Shiki + per-language fence renderers). Structural styles live in `index.css` under "chat chrome" (`.chat-*` classes).
+- **`components/chat/`** — The chat surface, built directly on `@assistant-ui/react` primitives (no prebuilt/styled vendor components). `Thread.tsx` owns the shell (viewport, message list, sticky composer footer); `Composer.tsx` the input form (queued messages above the input, Stop beside Send during a run); there is no message editing or branching, because the server keeps one linear transcript; `AssistantMessage.tsx`/`UserMessage.tsx` the per-role message bodies via `MessagePrimitive.Parts` slots (`Text`, `Reasoning`, `Image`); `MarkdownText.tsx` the markdown renderer (`MarkdownTextPrimitive` + Shiki + per-language fence renderers). Structural styles live in `index.css` under "chat chrome" (`.chat-*` classes).
 - **`components/tools/`** — Tool call rendering system. `index.tsx` registers a `makeAssistantToolUI` for each tool name fetched from `GET /tools`. `registry.ts` maps tool names to dedicated renderers (file, shell, search, web tools); `ToolCallRenderer` is the generic fallback. All renderers compose the `ToolCallCard` shell. See `README.md` — "Writing a renderer for a new tool".
-- **`types/`** — Shared TypeScript interfaces mirroring the backend API schema (`Message`, `Session`, `SSEEvent`, etc.).
+- **`types/`** — Shared TypeScript interfaces mirroring the backend API schema (`Message`, `Session`, `SessionState`, `SessionEvent`, etc.).
 
 ### Styling
 
@@ -44,9 +46,9 @@ Styling is a four-floor system, each floor reaching only one floor down:
 
 To add a theme or a primitive, read **[docs/design-system.md](docs/design-system.md)** — it is the maintainer's guide to this system.
 
-### SSE message flow
+### Message flow
 
-1. User sends message → `POST /sessions/{id}/chat` with SSE response
-2. `parseSSEStream` yields typed events from the raw stream
-3. `useChatRuntime` adapter accumulates content parts (text + tool calls with results) and yields cumulative snapshots to assistant-ui's runtime
-4. On session load, `getMessages` fetches history and `toThreadMessages` reconstructs the thread
+1. On session load, `GET /sessions/{id}/messages` returns `{messages, pending, running, seq}`; the reducer takes it as `loaded`.
+2. `GET /sessions/{id}/events?after=<seq>` streams everything after that point, for as long as the session is open — including runs the page didn't start (reminders, notifications, other tabs).
+3. Sending is `POST /sessions/{id}/messages` (202). The message shows as queued until `item.delivered`, then joins the transcript where the agent saw it. Mid-run that's after the agent's current tool calls.
+4. `delta` / `reasoning` / `tool_call_delta` build the draft; `assistant`, `tool_result` and `user_parts` append saved messages; `run.ended` clears `running` and shows any error.

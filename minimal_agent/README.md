@@ -57,7 +57,7 @@ if __name__ == "__main__":
     app.serve()                  # → http://localhost:8000
 ```
 
-That's a working agent served over HTTP with a bundled chat web UI — one process, one port, no Node required. `App` needs the server extra (`pip install "mini-agent-kit[server]"`). Run `python my_app.py` and it serves the chat UI at `/`, the JSON API under `/api`, and interactive docs at `/docs`. Responses stream over SSE, and sessions persist to disk and resume across restarts (see [Resuming a session](#resuming-a-session)).
+That's a working agent served over HTTP with a bundled chat web UI — one process, one port, no Node required. `App` needs the server extra (`pip install "mini-agent-kit[server]"`). Run `python my_app.py` and it serves the chat UI at `/`, the JSON API under `/api`, and interactive docs at `/docs`. A worker in the same process runs the agents (see [Hosting agents](#hosting-agents)): a message sent while the agent works joins its run, a refresh mid-run picks the run back up, and sessions persist to disk and resume across restarts.
 
 `App` subclasses `FastAPI`, so routes, middleware, `lifespan`, and `uvicorn my_app:app --reload` all work as usual. Prefer to drive the agent loop yourself instead of serving it? See [Streaming responses](#streaming-responses) for the `async for message in agent.run(...)` pattern.
 
@@ -267,15 +267,32 @@ asyncio.run(main())
 | `send(session_id, content)` | A message from a person. Mid-run, the agent sees it after its current tool calls |
 | `notify(session_id, text)` | Something that happened outside (CI, a payment). Tagged so the model knows no person wrote it; waits for the current run |
 | `remind(session_id, text, at=)` | Delivered at a set time (timezone-aware), tagged as a reminder |
-| `stop(session_id)` | End the current run once its running tool calls finish |
+| `stop(session_id)` | End the current run. A reply being written is cut off and saved as interrupted; a running tool call finishes first |
 | `cancel(item_id)` | Take back something queued before the agent sees it |
 | `pending(session_id)` | What's waiting, including reminders not yet due |
 | `transcript(session_id)` | The saved conversation |
+| `state(session_id)` | The transcript, what's pending, whether the agent is running, and the feed's `seq`, read together |
 | `watch(session_id, after=)` | What the agent does, live. Replays from `after`, so a late start or a reconnect misses nothing |
+| `delete(session_id)` | Delete the transcript and everything queued. Raises `SessionBusyError` while the agent runs |
 
-`send`, `notify` and `remind` take an optional `dedupe_key`: a repeat with the same key stores nothing and returns the first item's id, so retries are safe. Use the source's own id, such as a Slack message id or a webhook delivery id.
+`send` also takes `reasoning` and `effort` for the run the message starts (see [Reasoning](#reasoning)); a message that joins a run already going doesn't change them. `send`, `notify` and `remind` take an optional `dedupe_key`: a repeat with the same key stores nothing and returns the first item's id, so retries are safe. Use the source's own id, such as a Slack message id or a webhook delivery id.
 
 `LocalInbox` serves one process and locks its sessions folder; a second process on the same folder fails at start. For a batch job, call `await worker.run_until_idle()` instead of `async with worker:` — it returns once nothing is due.
+
+### The server
+
+`App` is built on the same pieces: while it runs, a `LocalWorker` runs the agents and `app.client` is the `SessionClient` its routes use. Your own routes can use it too, for example a webhook that calls `request.app.client.notify(...)`.
+
+| Route | Does |
+|---|---|
+| `POST /api/sessions/{id}/messages` | `send()`. Body: `message`, optional `attachments`, `reasoning`, `effort`, `dedupe_key`. Returns `202 {"item_id"}` |
+| `GET /api/sessions/{id}/messages` | `state()`: `messages`, `pending`, `running`, `seq` |
+| `GET /api/sessions/{id}/events?after=N` | `watch()` as server-sent events. Each event's name is its type, its id is its `seq`, its data is the whole event |
+| `POST /api/sessions/{id}/stop` | `stop()` |
+| `DELETE /api/sessions/{id}/items/{item_id}` | `cancel()` a queued item |
+| `DELETE /api/sessions/{id}` | `delete()`. `409` while the agent runs |
+
+To follow a session from a page: read `GET .../messages`, then watch `.../events?after=<seq>`. If the stream drops, read again and watch from the new `seq`; seq starts over when the server restarts.
 
 ## Concepts
 

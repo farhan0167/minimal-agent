@@ -88,6 +88,16 @@ class LocalInbox:
             key=StoredItem.order,
         )
 
+    async def is_running(self, session_id: str) -> bool:
+        return any(
+            i.status in (ItemStatus.CLAIMED, ItemStatus.DELIVERED)
+            for i in self._items.get(session_id, [])
+        )
+
+    async def delete_session(self, session_id: str) -> None:
+        self._items.pop(session_id, None)
+        self._done_keys.pop(session_id, None)
+
     async def request_stop(self, session_id: str) -> None:
         self.stops.request(session_id)
 

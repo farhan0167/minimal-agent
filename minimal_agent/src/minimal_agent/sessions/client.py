@@ -1,14 +1,31 @@
 """SessionClient: how your code uses agents that a worker runs."""
 
+import shutil
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime
 
 from ..agent import Agent
-from ..llm.types import ContentPart, Message
+from ..llm.types import ContentPart, Message, ReasoningEffort
 from .feed import SessionEvent, SessionEventType, SessionFeed
 from .inbox import Inbox
 from .items import InboxItem, InboxKind, PendingItem
 from .owners import create_session, find_owner
+
+
+class SessionBusyError(RuntimeError):
+    """The session's agent is running."""
+
+
+@dataclass
+class SessionState:
+    """One session at one moment. Pass seq to watch(after=) to see what
+    happens next."""
+
+    transcript: list[Message]
+    pending: list[PendingItem]
+    running: bool
+    seq: int
 
 
 class SessionClient:
@@ -37,10 +54,21 @@ class SessionClient:
         content: str | list[ContentPart],
         *,
         dedupe_key: str | None = None,
+        reasoning: bool = True,
+        effort: ReasoningEffort | None = None,
     ) -> str:
         """A message from a person. If the agent is working, it sees the
-        message once its current tool calls finish."""
-        return await self._put(session_id, InboxKind.USER, content, dedupe_key)
+        message once its current tool calls finish. reasoning and effort
+        apply to the run this message starts, and are ignored when it
+        joins a run already going."""
+        return await self._put(
+            session_id,
+            InboxKind.USER,
+            content,
+            dedupe_key,
+            reasoning=reasoning,
+            effort=effort,
+        )
 
     async def notify(
         self, session_id: str, text: str, *, dedupe_key: str | None = None
@@ -91,6 +119,27 @@ class SessionClient:
         agent = find_owner(self.agents, session_id)
         return agent.session_manager.read_messages(session_id)
 
+    async def state(self, session_id: str) -> SessionState:
+        """The transcript, what's pending, whether the agent is running, and
+        the feed's seq, read together."""
+        agent = find_owner(self.agents, session_id)
+        return SessionState(
+            transcript=agent.session_manager.read_messages(session_id),
+            pending=[i.to_pending() for i in await self.inbox.pending(session_id)],
+            running=await self.inbox.is_running(session_id),
+            seq=await self.feed.last_seq(session_id),
+        )
+
+    async def delete(self, session_id: str) -> None:
+        """Delete the session's transcript and everything queued for it.
+        Raises SessionBusyError while its agent is running: stop() it and
+        wait for run.ended first."""
+        agent = find_owner(self.agents, session_id)
+        if await self.inbox.is_running(session_id):
+            raise SessionBusyError(f"session {session_id} is running")
+        await self.inbox.delete_session(session_id)
+        shutil.rmtree(agent.session_manager.base_dir / session_id)
+
     def watch(self, session_id: str, *, after: int = 0) -> AsyncIterator[SessionEvent]:
         """What the agent does, live. Replays events with seq greater than
         `after`, then waits for new ones. Never ends on its own."""
@@ -105,6 +154,8 @@ class SessionClient:
         dedupe_key: str | None,
         *,
         run_at: datetime | None = None,
+        reasoning: bool = True,
+        effort: ReasoningEffort | None = None,
     ) -> str:
         find_owner(self.agents, session_id)
         item = InboxItem(
@@ -113,6 +164,8 @@ class SessionClient:
             content=content,
             run_at=run_at,
             dedupe_key=dedupe_key,
+            reasoning=reasoning,
+            effort=effort,
         )
         item_id, stored = await self.inbox.put(item)
         if stored:

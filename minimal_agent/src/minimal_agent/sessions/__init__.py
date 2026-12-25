@@ -1,7 +1,7 @@
 """Hosting agents: an inbox of work per session, workers that run it, and a
 feed of what each agent does."""
 
-from .client import SessionClient
+from .client import SessionBusyError, SessionClient, SessionState
 from .feed import MemoryFeed, SessionEvent, SessionEventType, SessionFeed
 from .inbox import Inbox, StopRequests
 from .items import Claim, InboxItem, InboxKind, ItemStatus, PendingItem, StoredItem
@@ -21,11 +21,13 @@ __all__ = [
     "LocalWorker",
     "MemoryFeed",
     "PendingItem",
+    "SessionBusyError",
     "SessionClient",
     "SessionEvent",
     "SessionEventType",
     "SessionFeed",
     "SessionNotFoundError",
+    "SessionState",
     "StopRequests",
     "StoredItem",
     "UnknownAgentError",

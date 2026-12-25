@@ -3,9 +3,10 @@ gets picked up and locked, then call process_inbox()."""
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from contextlib import aclosing
 
-from ..agent import Agent, Session
+from ..agent import INTERRUPTED_RESPONSE_MARKER, Agent, Session
 from ..events import RunEndStatus
 from ..llm.types import Message, Role, StreamChunk, Usage
 from .feed import SessionEventType, SessionFeed
@@ -87,7 +88,11 @@ class Worker:
 
     async def run_agent(self, claim: Claim, agent: Agent, session: Session) -> None:
         """Agent errors end the run with status error. They are not retried:
-        a retry would repeat LLM calls and maybe shell commands."""
+        a retry would repeat LLM calls and maybe shell commands.
+
+        A stop request ends the run at its next step. If it comes while the
+        model is still writing, the reply is cut off there and saved with
+        INTERRUPTED_RESPONSE_MARKER. A running tool is never cut off."""
         session_id = claim.session_id
         queue = InboxQueue(self.inbox, claim, self.feed)
         usage = Usage(prompt_tokens=0, completion_tokens=0, total_tokens=0)
@@ -111,11 +116,9 @@ class Worker:
                     on_usage=add_usage,
                     queue=queue,
                     stop=stop,
+                    **thinking_settings(claim),
                 )
-                async with aclosing(run):
-                    async for output in run:
-                        if not queue.was_injected(output):
-                            await self.publish_output(claim, output)
+                cut_off_text = await self.publish_run(claim, run, queue, stop)
             except asyncio.CancelledError:
                 if self.stopping.is_set():
                     self.cut_short.add(session_id)
@@ -126,11 +129,39 @@ class Worker:
                     claim, RunEndStatus.ERROR, usage, error=repr(e)
                 )
                 return
-            status = end_status(session, stop)
+            if cut_off_text is None:
+                status = end_status(session, stop)
+            else:
+                reply = interrupted_reply(cut_off_text)
+                session.context.add(reply)
+                await self.publish_output(claim, reply)
+                status = RunEndStatus.STOPPED
 
         if status == RunEndStatus.STOPPED and self.stopping.is_set():
             self.cut_short.add(session_id)
         await self.publish_run_ended(claim, status, usage)
+
+    async def publish_run(
+        self,
+        claim: Claim,
+        run: AsyncIterator[Message | StreamChunk],
+        queue: InboxQueue,
+        stop: asyncio.Event,
+    ) -> str | None:
+        """Publish the run's output until it ends. If stop is set while the
+        model is writing, close the run and return the text it wrote so far."""
+        written = ""
+        async with aclosing(run):
+            async for output in run:
+                if isinstance(output, StreamChunk):
+                    if stop.is_set():
+                        return written
+                    written += output.text or ""
+                elif output.role == Role.ASSISTANT:
+                    written = ""
+                if not queue.was_injected(output):
+                    await self.publish_output(claim, output)
+        return None
 
     async def publish_output(self, claim: Claim, output: Message | StreamChunk) -> None:
         events: list[tuple[SessionEventType, dict]] = []
@@ -188,6 +219,24 @@ def end_status(session: Session, stop: asyncio.Event) -> RunEndStatus:
     if stop.is_set():
         return RunEndStatus.STOPPED
     return RunEndStatus.MAX_TURNS
+
+
+def thinking_settings(claim: Claim) -> dict:
+    """reasoning and effort of the newest USER item in the claim.
+    Empty for a run only reminders or notifications started."""
+    for item in reversed(claim.items):
+        if item.kind == InboxKind.USER:
+            return {"reasoning": item.reasoning, "effort": item.effort}
+    return {}
+
+
+def interrupted_reply(text: str) -> Message:
+    content = (
+        f"{text}\n\n{INTERRUPTED_RESPONSE_MARKER}"
+        if text
+        else INTERRUPTED_RESPONSE_MARKER
+    )
+    return Message(role=Role.ASSISTANT, content=content)
 
 
 def message_data(message: Message) -> dict:

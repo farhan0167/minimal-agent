@@ -48,10 +48,15 @@ class SessionFeed(Protocol):
         Never ends on its own."""
         ...
 
+    async def last_seq(self, session_id: str) -> int:
+        """The seq of the session's newest event, or 0."""
+        ...
+
 
 class MemoryFeed:
     """A SessionFeed in memory, for one process. Keeps the last
-    max_events_per_session events of each session for replay."""
+    max_events_per_session events of each session for replay. Events are
+    lost on restart and seq starts again from 1."""
 
     def __init__(self, max_events_per_session: int = 10_000) -> None:
         self._max_events = max_events_per_session
@@ -86,6 +91,9 @@ class MemoryFeed:
                     after = event.seq
                     yield event
             await changed.wait()
+
+    async def last_seq(self, session_id: str) -> int:
+        return self._last_seq.get(session_id, 0)
 
     def _changed_event(self, session_id: str) -> asyncio.Event:
         return self._changed.setdefault(session_id, asyncio.Event())

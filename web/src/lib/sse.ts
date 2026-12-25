@@ -1,17 +1,18 @@
-import type { SSEEvent, Message, ToolCallDelta } from "../types/message";
-import type { Usage } from "../types/session";
+import type { SessionEvent } from "../types/message";
 
 /**
- * Parse an SSE stream from a fetch Response into typed events.
+ * Parse the session event stream from a fetch Response.
  *
- * This is a pure async generator with no React dependency.
- * It reads the response body as text, splits on SSE boundaries,
- * and yields typed SSEEvent objects.
+ * A pure async generator with no React dependency: it reads the body as
+ * text, splits on SSE boundaries, and yields each block's JSON data. Each
+ * block's data is the whole event ({seq, type, run_id, data}), so the SSE
+ * `event:` and `id:` lines are not needed here. Pings carry no data and are
+ * skipped.
  */
 export async function* parseSSEStream(
   response: Response,
   signal: AbortSignal,
-): AsyncGenerator<SSEEvent> {
+): AsyncGenerator<SessionEvent> {
   const reader = response.body?.getReader();
   if (!reader) {
     throw new Error("Response body is not readable");
@@ -21,91 +22,36 @@ export async function* parseSSEStream(
   let buffer = "";
 
   try {
-    while (true) {
-      if (signal.aborted) break;
-
+    while (!signal.aborted) {
       const { done, value } = await reader.read();
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      const blocks = buffer.split("\n\n");
+      buffer = blocks.pop() ?? "";
 
-      // SSE events are separated by double newlines.
-      const parts = buffer.split("\n\n");
-      // Last part may be incomplete — keep it in the buffer.
-      buffer = parts.pop() ?? "";
-
-      for (const part of parts) {
-        const event = parseSSEBlock(part.trim());
+      for (const block of blocks) {
+        const event = parseSSEBlock(block);
         if (event) yield event;
       }
-    }
-
-    // Flush remaining buffer.
-    if (buffer.trim()) {
-      const event = parseSSEBlock(buffer.trim());
-      if (event) yield event;
     }
   } finally {
     reader.releaseLock();
   }
 }
 
-/**
- * Parse a single SSE text block into a typed event.
- *
- * Expected format:
- *   event: <type>
- *   data: <json>
- */
-function parseSSEBlock(block: string): SSEEvent | null {
-  let eventType = "";
-  const dataLines: string[] = [];
-
-  for (const line of block.split("\n")) {
-    if (line.startsWith("event:")) {
-      eventType = line.slice("event:".length).trim();
-    } else if (line.startsWith("data:")) {
-      dataLines.push(line.slice("data:".length).trim());
-    }
-  }
-
-  const dataStr = dataLines.join("\n");
-
-  if (!eventType || !dataStr) return null;
+function parseSSEBlock(block: string): SessionEvent | null {
+  const data = block
+    .split("\n")
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice("data:".length).trim())
+    .join("\n");
+  if (!data) return null;
 
   try {
-    const data: unknown = JSON.parse(dataStr);
-
-    switch (eventType) {
-      case "delta":
-        return { type: "delta", data: data as { text: string } };
-      case "reasoning":
-        return { type: "reasoning", data: data as { text: string } };
-      case "tool_call_delta":
-        return {
-          type: "tool_call_delta",
-          data: data as { tool_calls: ToolCallDelta[] },
-        };
-      case "assistant":
-        return { type: "assistant", data: data as Message };
-      case "tool_result":
-        return { type: "tool_result", data: data as Message };
-      case "user_parts":
-        return { type: "user_parts", data: data as Message };
-      case "error":
-        return {
-          type: "error",
-          data: data as { detail: string; traceback?: string },
-        };
-      case "done":
-        return { type: "done", data: data as { usage: Usage } };
-      default:
-        // Likely a newer server emitting events this client doesn't know yet.
-        console.warn(`Ignoring unknown SSE event type: ${eventType}`);
-        return null;
-    }
+    return JSON.parse(data) as SessionEvent;
   } catch (err) {
-    console.warn(`Dropping malformed SSE "${eventType}" event:`, err, dataStr);
+    console.warn("Dropping a malformed event:", err, data);
     return null;
   }
 }

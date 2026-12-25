@@ -46,18 +46,21 @@ class MessageStore:
         The store stays bound to `path`, so crash-healing appends are
         persisted: a resumed session's file matches the history the model
         is about to be given. For a read that must not touch the file, use
-        read_only() — same parse, same healing, no path to write through.
+        read_only().
         """
-        return cls._load(path, bind=True)
+        store = cls._load(path, bind=True)
+        store._validate_tool_pairs()
+        store._heal_trailing_user_message()
+        return store
 
     @classmethod
     def read_only(cls, path: Path) -> "MessageStore":
         """Load a transcript for inspection — never writes to `path`.
 
-        Same parsing and crash-healing as from_file(), but the returned
-        store has no path, so the synthetic messages healing appends live
-        in memory only. The caller sees the healed transcript a resume
-        would see; the file on disk is untouched.
+        Same parsing as from_file(), but no healing: the messages are the
+        records as written. A run may be going while this reads, so a
+        trailing user message or a tool call without its result yet is the
+        live state, not a crash to repair. The store has no path.
         """
         return cls._load(path, bind=False)
 
@@ -85,9 +88,6 @@ class MessageStore:
                         raise ValueError(
                             f"Corrupt message at line {i + 1} in {path}: {e}"
                         ) from e
-
-        store._validate_tool_pairs()
-        store._heal_trailing_user_message()
         return store
 
     def _validate_tool_pairs(self) -> None:

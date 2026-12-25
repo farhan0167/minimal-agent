@@ -1,0 +1,167 @@
+import type {
+  ContentPart,
+  Message,
+  SessionEvent,
+  SessionState,
+} from "../types/message";
+
+/** A tool call the model is still writing. The first fragment brings id and
+ *  name; argsText grows as argument fragments arrive. */
+export interface ToolCallDraft {
+  id: string | null;
+  name: string | null;
+  argsText: string;
+}
+
+/** What the model is writing right now. Not saved yet: the `assistant` event
+ *  that follows carries the saved message and the draft is dropped. */
+export interface Draft {
+  text: string;
+  reasoning: string;
+  toolCalls: Record<number, ToolCallDraft>;
+}
+
+/** A message a person sent that the agent hasn't seen yet. */
+export interface QueuedMessage {
+  id: string;
+  prompt: string;
+}
+
+export interface ChatState {
+  /** The saved transcript, in the server's order. */
+  messages: Message[];
+  queue: QueuedMessage[];
+  running: boolean;
+  draft: Draft;
+  /** Why the last run or send failed, until the next run starts. */
+  error: string | null;
+}
+
+export type ChatAction =
+  | { type: "loaded"; state: SessionState }
+  | { type: "event"; event: SessionEvent }
+  | { type: "send_failed"; error: string };
+
+const EMPTY_DRAFT: Draft = { text: "", reasoning: "", toolCalls: {} };
+
+export const INITIAL_CHAT_STATE: ChatState = {
+  messages: [],
+  queue: [],
+  running: false,
+  draft: EMPTY_DRAFT,
+  error: null,
+};
+
+/**
+ * Fold the session's events into what the chat shows. "loaded" replaces
+ * everything with a fresh GET /messages; events after its seq then apply
+ * on top, so the state always matches the server's.
+ */
+export function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  switch (action.type) {
+    case "loaded":
+      return {
+        messages: action.state.messages,
+        queue: action.state.pending
+          .filter((item) => item.kind === "user")
+          .map((item) => ({ id: item.id, prompt: promptText(item.content) })),
+        running: action.state.running,
+        draft: EMPTY_DRAFT,
+        error: null,
+      };
+    case "send_failed":
+      return { ...state, error: action.error };
+    case "event":
+      return applyEvent(state, action.event);
+  }
+}
+
+function applyEvent(state: ChatState, event: SessionEvent): ChatState {
+  switch (event.type) {
+    case "item.queued": {
+      const { item_id, kind, content } = event.data;
+      if (kind !== "user" || state.queue.some((q) => q.id === item_id)) {
+        return state;
+      }
+      return {
+        ...state,
+        queue: [...state.queue, { id: item_id, prompt: promptText(content) }],
+      };
+    }
+    case "item.cancelled":
+      return { ...state, queue: without(state.queue, [event.data.item_id]) };
+    case "item.failed":
+      return {
+        ...state,
+        queue: without(state.queue, event.data.item_ids),
+        error: event.data.error,
+      };
+    case "item.delivered":
+      return {
+        ...state,
+        queue: without(state.queue, [event.data.item_id]),
+        messages: [...state.messages, event.data.message],
+      };
+    case "run.started":
+      return { ...state, running: true, draft: EMPTY_DRAFT, error: null };
+    case "reasoning":
+      return {
+        ...state,
+        draft: {
+          ...state.draft,
+          reasoning: state.draft.reasoning + event.data.text,
+        },
+      };
+    case "delta":
+      return {
+        ...state,
+        draft: { ...state.draft, text: state.draft.text + event.data.text },
+      };
+    case "tool_call_delta": {
+      const toolCalls = { ...state.draft.toolCalls };
+      for (const fragment of event.data.tool_calls) {
+        const call = toolCalls[fragment.index] ?? {
+          id: null,
+          name: null,
+          argsText: "",
+        };
+        toolCalls[fragment.index] = {
+          id: fragment.id ?? call.id,
+          name: fragment.name ?? call.name,
+          argsText: call.argsText + (fragment.arguments ?? ""),
+        };
+      }
+      return { ...state, draft: { ...state.draft, toolCalls } };
+    }
+    case "assistant":
+      return {
+        ...state,
+        messages: [...state.messages, event.data.message],
+        draft: EMPTY_DRAFT,
+      };
+    case "tool_result":
+    case "user_parts":
+      return { ...state, messages: [...state.messages, event.data.message] };
+    case "run.ended":
+      return {
+        ...state,
+        running: false,
+        draft: EMPTY_DRAFT,
+        error: event.data.error ?? null,
+      };
+    default:
+      return state;
+  }
+}
+
+function without(queue: QueuedMessage[], ids: string[]): QueuedMessage[] {
+  return queue.filter((q) => !ids.includes(q.id));
+}
+
+function promptText(content: string | ContentPart[]): string {
+  if (typeof content === "string") return content;
+  const texts = content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+  const attached = content.length - texts.length;
+  const text = texts.join(" ");
+  return attached > 0 ? `${text} [+${attached} attached]` : text;
+}

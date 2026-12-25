@@ -56,6 +56,15 @@ class Inbox(Protocol):
 
     async def pending(self, session_id: str) -> list[StoredItem]: ...
 
+    async def is_running(self, session_id: str) -> bool:
+        """True from claim() until complete() or mark_failed(), and while
+        a dead worker's leftovers wait to be claimed again."""
+        ...
+
+    async def delete_session(self, session_id: str) -> None:
+        """Forget the session's items and dedupe keys."""
+        ...
+
     async def request_stop(self, session_id: str) -> None:
         """Stop the session's run at its next step."""
         ...

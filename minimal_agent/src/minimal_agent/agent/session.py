@@ -322,8 +322,9 @@ class SessionManager:
         inspection never writes to the session's artifacts. Returns the
         messages as recorded (the store, not any projection): a Context that
         elides history shapes what the *model* sees, never what a reader of
-        the conversation sees. Raises FileNotFoundError if the session
-        doesn't exist.
+        the conversation sees. Nothing is healed: a run may be going, so a
+        trailing user message is an answer still being written. Raises
+        FileNotFoundError if the session doesn't exist.
         """
         session_dir = self._base_dir / session_id
         if not (session_dir / "session.json").exists():

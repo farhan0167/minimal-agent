@@ -23,14 +23,10 @@ export type ContentPart = TextContentPart | ImageContentPart;
 export interface Message {
   role: "system" | "user" | "assistant" | "tool";
   content: string | ContentPart[] | null;
-  tool_call_id?: string;
-  tool_calls?: ToolCall[];
+  tool_call_id?: string | null;
+  tool_calls?: ToolCall[] | null;
   /** Provider "thinking" trace, when the agent was configured for reasoning. */
   reasoning?: string | null;
-}
-
-export interface MessageHistoryResponse {
-  messages: Message[];
 }
 
 /**
@@ -47,18 +43,64 @@ export interface ToolCallDelta {
   arguments?: string;
 }
 
-/** SSE event types emitted by POST /sessions/{id}/chat */
-export type SSEEvent =
-  | { type: "delta"; data: { text: string } }
-  | { type: "reasoning"; data: { text: string } }
-  | { type: "tool_call_delta"; data: { tool_calls: ToolCallDelta[] } }
-  | { type: "assistant"; data: Message }
-  | { type: "tool_result"; data: Message }
+export type InboxKind = "user" | "reminder" | "notification";
+
+/** Something waiting for the agent: a queued message, notification or reminder. */
+export interface PendingItem {
+  id: string;
+  kind: InboxKind;
+  content: string | ContentPart[];
+  run_at: string | null;
+  created_at: string;
+}
+
+/** GET /sessions/{id}/messages */
+export interface SessionState {
+  messages: Message[];
+  pending: PendingItem[];
+  running: boolean;
+  /** Pass as `after` to the events stream to get what happens from here on. */
+  seq: number;
+}
+
+export type RunEndStatus =
+  | "completed"
+  | "max_turns"
+  | "abandoned"
+  | "stopped"
+  | "error";
+
+type EventOf<T extends string, D> = {
+  seq: number;
+  type: T;
+  run_id: string | null;
+  data: D;
+};
+
+/** One event from GET /sessions/{id}/events. */
+export type SessionEvent =
+  | EventOf<
+      "item.queued",
+      {
+        item_id: string;
+        kind: InboxKind;
+        content: string | ContentPart[];
+        run_at: string | null;
+      }
+    >
+  | EventOf<"item.cancelled", { item_id: string }>
+  | EventOf<"item.delivered", { item_id: string; kind: InboxKind; message: Message }>
+  | EventOf<"item.failed", { item_ids: string[]; error: string }>
+  | EventOf<"run.started", { item_ids: string[] }>
+  | EventOf<"delta", { text: string }>
+  | EventOf<"reasoning", { text: string }>
+  | EventOf<"tool_call_delta", { tool_calls: ToolCallDelta[] }>
+  | EventOf<"assistant", { message: Message }>
+  | EventOf<"tool_result", { message: Message }>
   /**
    * Non-text parts (images from an image/PDF read) that the agent loop flushes
    * after a tool batch. Harness-generated, not user-typed, despite the
-   * user role it carries on the wire.
+   * user role it carries.
    */
-  | { type: "user_parts"; data: Message }
-  | { type: "error"; data: { detail: string; traceback?: string } }
-  | { type: "done"; data: { usage: Usage } };
+  | EventOf<"user_parts", { message: Message }>
+  | EventOf<"run.ended", { status: RunEndStatus; usage: Usage; error?: string }>;

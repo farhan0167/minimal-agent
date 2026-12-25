@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..llm.types import ReasoningEffort
+from ..sessions import PendingItem
 
 # --- Requests ---
 
@@ -33,7 +34,7 @@ class AttachmentContent(BaseModel):
     )
 
 
-class ChatRequest(BaseModel):
+class SendMessageRequest(BaseModel):
     message: str = Field(description="The user message to send to the agent.")
     attachments: list[AttachmentContent] | None = Field(
         default=None,
@@ -41,13 +42,19 @@ class ChatRequest(BaseModel):
     )
     reasoning: bool = Field(
         default=True,
-        description="Whether to request a reasoning/thinking trace for this "
-        "turn. Ignored when the agent has no reasoning config.",
+        description="Whether to request a reasoning/thinking trace for the "
+        "run this message starts. Ignored when the agent has no reasoning "
+        "config, or when the message joins a run already going.",
     )
     effort: ReasoningEffort | None = Field(
         default=None,
-        description="Reasoning effort level for this turn "
+        description="Reasoning effort level for the run this message starts "
         "(none|minimal|low|medium|high|xhigh). Ignored when reasoning=false.",
+    )
+    dedupe_key: str | None = Field(
+        default=None,
+        description="Send the same key twice and the message is queued once; "
+        "the repeat returns the first item_id.",
     )
 
 
@@ -109,8 +116,23 @@ class MessageResponse(BaseModel):
     tool_calls: list[dict] | None = None
 
 
-class MessageHistoryResponse(BaseModel):
-    messages: list[MessageResponse]
+class SendMessageResponse(BaseModel):
+    item_id: str = Field(
+        description="The queued message's id. Pass it to DELETE "
+        "/sessions/{id}/items/{item_id} to take it back before the agent sees it."
+    )
+
+
+class SessionStateResponse(BaseModel):
+    messages: list[MessageResponse] = Field(description="The saved conversation.")
+    pending: list[PendingItem] = Field(
+        description="Queued messages, notifications and reminders, oldest first."
+    )
+    running: bool = Field(description="Whether the agent is working.")
+    seq: int = Field(
+        description="Pass as `after` to GET /sessions/{id}/events to get "
+        "everything that happens from here on."
+    )
 
 
 class ToolInfo(BaseModel):

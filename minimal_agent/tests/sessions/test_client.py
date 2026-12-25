@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from minimal_agent import Agent, SessionManager
+from minimal_agent.agent import INTERRUPTED_RESPONSE_MARKER
 from minimal_agent.events import RunEndStatus
 from minimal_agent.llm.types import GenerateResponse, Role, StreamChunk, Usage
 from minimal_agent.sessions import (
@@ -13,6 +14,7 @@ from minimal_agent.sessions import (
     LocalWorker,
     MemoryFeed,
     PendingItem,
+    SessionBusyError,
     SessionClient,
     SessionEvent,
     SessionEventType,
@@ -21,12 +23,12 @@ from minimal_agent.sessions import (
 )
 from minimal_agent.sessions.items import utc_now
 
-from .helpers import Call, HoldTool, ScriptedLLM
+from .helpers import Call, HoldTool, ScriptedLLM, SlowLLM
 
 
 @dataclass
 class Setup:
-    llm: ScriptedLLM
+    llm: ScriptedLLM | SlowLLM
     client: SessionClient
     worker: LocalWorker
     feed: MemoryFeed
@@ -68,8 +70,8 @@ def make_agent(tmp_path: Path, llm, tools=()) -> Agent:
 def make_setup(tmp_path):
     inboxes: list[LocalInbox] = []
 
-    def make(replies, tools=()) -> Setup:
-        llm = ScriptedLLM(replies)
+    def make(replies=(), tools=(), llm=None) -> Setup:
+        llm = llm or ScriptedLLM(replies)
         client, worker = build(tmp_path, {"default": make_agent(tmp_path, llm, tools)})
         inboxes.append(client.inbox)
         return Setup(llm, client, worker, client.feed)
@@ -294,6 +296,99 @@ async def test_stop_ends_the_run_and_keeps_reminders(make_setup):
     assert [p.id for p in await setup.client.pending(sid)] == [reminder_id]
 
 
+async def test_stop_while_the_model_writes_saves_what_it_wrote(make_setup):
+    llm = SlowLLM("Half an ans", "wer.")
+    setup = make_setup(llm=llm)
+    client = setup.client
+    sid = await client.create()
+    await client.send(sid, "explain")
+
+    running = asyncio.create_task(setup.worker.run_until_idle())
+    await setup.wait_for(sid, SessionEventType.DELTA)
+    await client.stop(sid)
+    llm.release.set()
+    await asyncio.wait_for(running, timeout=2)
+
+    cut_off = f"Half an ans\n\n{INTERRUPTED_RESPONSE_MARKER}"
+    transcript = await client.transcript(sid)
+    assert [(m.role, m.content) for m in transcript] == [
+        (Role.USER, "explain"),
+        (Role.ASSISTANT, cut_off),
+    ]
+    events = setup.events(sid)
+    assistant = next(e for e in events if e.type == SessionEventType.ASSISTANT)
+    assert assistant.data["message"]["content"] == cut_off
+    assert events[-1].type == SessionEventType.RUN_ENDED
+    assert events[-1].data["status"] == RunEndStatus.STOPPED
+    assert llm.calls == 1
+
+
+async def test_send_sets_thinking_for_the_run_it_starts(make_setup):
+    setup = make_setup(["Hello.", "Noted."])
+    sid = await setup.client.create()
+    await setup.client.send(sid, "hi", reasoning=False, effort="low")
+    await setup.worker.run_until_idle()
+    await setup.client.notify(sid, "CI passed")
+    await setup.worker.run_until_idle()
+
+    assert setup.llm.thinking == [(False, "low"), (True, None)]
+
+
+async def test_state_reads_the_session_at_one_moment(make_setup):
+    hold = HoldTool()
+    setup = make_setup([Call("hold"), "Done."], tools=[hold])
+    sid = await setup.client.create()
+    await setup.client.send(sid, "deploy")
+
+    running = asyncio.create_task(setup.worker.run_until_idle())
+    await asyncio.wait_for(hold.started.wait(), timeout=2)
+    item_id = await setup.client.send(sid, "and tell me when done")
+    during = await setup.client.state(sid)
+    hold.release.set()
+    await asyncio.wait_for(running, timeout=2)
+    after = await setup.client.state(sid)
+
+    assert during.running
+    assert [p.id for p in during.pending] == [item_id]
+    queued = next(e for e in setup.events(sid) if e.data.get("item_id") == item_id)
+    assert during.seq == queued.seq
+    assert [m.role for m in during.transcript] == [Role.USER, Role.ASSISTANT]
+    assert during.transcript[-1].tool_calls
+    assert not after.running
+    assert after.pending == []
+    assert after.transcript[-1].content == "Done."
+    assert after.seq == setup.events(sid)[-1].seq
+
+
+async def test_delete_refuses_a_running_session(make_setup):
+    hold = HoldTool()
+    setup = make_setup([Call("hold"), "Done."], tools=[hold])
+    sid = await setup.client.create()
+    await setup.client.send(sid, "deploy")
+
+    running = asyncio.create_task(setup.worker.run_until_idle())
+    await asyncio.wait_for(hold.started.wait(), timeout=2)
+    with pytest.raises(SessionBusyError):
+        await setup.client.delete(sid)
+    hold.release.set()
+    await asyncio.wait_for(running, timeout=2)
+
+    assert (await setup.client.transcript(sid))[-1].content == "Done."
+
+
+async def test_delete_removes_the_transcript_and_the_queue(make_setup, tmp_path):
+    setup = make_setup([])
+    sid = await setup.client.create()
+    await setup.client.remind(sid, "Follow up.", at=utc_now() + timedelta(days=3))
+
+    await setup.client.delete(sid)
+
+    assert not (tmp_path / "sessions" / sid).exists()
+    assert await setup.client.inbox.pending(sid) == []
+    with pytest.raises(SessionNotFoundError):
+        await setup.client.transcript(sid)
+
+
 async def test_transcript_is_the_saved_conversation(make_setup):
     setup = make_setup(["Hello."])
     sid = await setup.client.create()
@@ -318,6 +413,8 @@ async def test_an_unknown_session_id_raises(make_setup):
         client.stop("nope"),
         client.pending("nope"),
         client.transcript("nope"),
+        client.state("nope"),
+        client.delete("nope"),
     ]
 
     for call in calls:

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
 
-from ..llm.types import ContentPart, Message, Role
+from ..llm.types import ContentPart, Message, ReasoningEffort, Role
 
 
 class InboxKind(StrEnum):
@@ -38,7 +38,8 @@ class InboxItem(BaseModel):
     it knows no person typed them.
 
     run_at is when the item is due (None means now). Items with the same
-    dedupe_key are stored once.
+    dedupe_key are stored once. reasoning and effort are the Thinking
+    settings for the run a USER item starts; see agent.run().
     """
 
     session_id: str
@@ -46,6 +47,8 @@ class InboxItem(BaseModel):
     content: str | list[ContentPart]
     run_at: datetime | None = None
     dedupe_key: str | None = None
+    reasoning: bool = True
+    effort: ReasoningEffort | None = None
 
     @model_validator(mode="after")
     def _check(self) -> "InboxItem":

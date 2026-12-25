@@ -20,9 +20,11 @@ class ScriptedLLM:
     def __init__(self, replies: list[str | Call | Exception]) -> None:
         self.replies = list(replies)
         self.sent: list[list[Message]] = []
+        self.thinking: list[tuple[bool, str | None]] = []
 
     async def stream(self, **kwargs):
         self.sent.append(list(kwargs["messages"]))
+        self.thinking.append((kwargs["reasoning"], kwargs["effort"]))
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):
             raise reply
@@ -55,3 +57,26 @@ class HoldTool(BaseTool[_NoInput, str]):
         self.started.set()
         await self.release.wait()
         return "held"
+
+
+class SlowLLM:
+    """Writes `first`, waits for release, then writes `rest`."""
+
+    model = "stub-model"
+    backend = "openai"
+
+    def __init__(self, first: str, rest: str) -> None:
+        self.first = first
+        self.rest = rest
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def stream(self, **kwargs):
+        self.calls += 1
+        yield StreamChunk(text=self.first)
+        await self.release.wait()
+        yield StreamChunk(text=self.rest)
+        yield StreamChunk(
+            finish_reason="stop",
+            usage=Usage(prompt_tokens=3, completion_tokens=2, total_tokens=5),
+        )
