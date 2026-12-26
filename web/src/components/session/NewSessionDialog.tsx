@@ -15,7 +15,9 @@ interface NewSessionDialogProps {
 
 /**
  * "New Session" is zero-friction: the workspace, model, and backend are
- * facts of the server's agent (fetched from /config), not user input.
+ * facts of the server's agent (fetched from /config), not user input. The
+ * model is where new sessions start (Settings), not necessarily the agent's
+ * own.
  * With a single registered agent the button creates immediately; the
  * dialog only appears to pick between multiple agents — or to show an
  * error.
@@ -119,8 +121,8 @@ export function NewSessionDialog({ onCreate }: NewSessionDialogProps) {
                 </span>
               </Text>
               <div className="flex flex-wrap gap-1">
-                <Badge variant="neutral">{selectedAgent.model}</Badge>
-                <Badge variant="accent">{selectedAgent.backend}</Badge>
+                <Badge variant="neutral">{selectedAgent.session_default.model}</Badge>
+                <Badge variant="accent">{selectedAgent.session_default.backend}</Badge>
                 <Badge variant="neutral">{selectedAgent.tools.length} tools</Badge>
               </div>
             </Surface>

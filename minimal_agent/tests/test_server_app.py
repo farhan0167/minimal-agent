@@ -221,6 +221,101 @@ def test_a_backend_without_a_model_is_malformed(tmp_path):
         assert resp.status_code == 422
 
 
+@pytest.fixture
+def openrouter_key(monkeypatch):
+    monkeypatch.setattr(settings, "LLM_BACKEND", Backend.OPENAI)
+    monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "openrouter-key")
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", None)
+
+
+def test_new_sessions_start_on_the_agents_own_model_by_default(tmp_path):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        (agent_info,) = client.get("/api/config").json()["agents"]
+        assert agent_info["session_default"] == {
+            "backend": "openai",
+            "model": "stub-model",
+            "saved": False,
+        }
+
+
+def test_a_saved_default_is_where_new_sessions_start(tmp_path, openrouter_key):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        before = client.post("/api/sessions", json={}).json()
+
+        resp = client.put(
+            "/api/agents/default/session-default",
+            json={"backend": "openrouter", "model": "qwen/qwen3-coder"},
+        )
+        assert resp.json() == {
+            "backend": "openrouter",
+            "model": "qwen/qwen3-coder",
+            "saved": True,
+        }
+
+        after = client.post("/api/sessions", json={}).json()
+        assert (after["backend"], after["model"]) == ("openrouter", "qwen/qwen3-coder")
+        reread = client.get(f"/api/sessions/{before['session_id']}").json()
+        assert (reread["backend"], reread["model"]) == ("openai", "stub-model")
+
+
+def test_a_saved_default_survives_a_restart(tmp_path, openrouter_key):
+    with TestClient(make_app(tmp_path)) as client:
+        client.put(
+            "/api/agents/default/session-default",
+            json={"backend": "openrouter", "model": "qwen/qwen3-coder"},
+        )
+
+    with TestClient(make_app(tmp_path)) as client:
+        (agent_info,) = client.get("/api/config").json()["agents"]
+        assert agent_info["session_default"]["model"] == "qwen/qwen3-coder"
+
+
+def test_reset_goes_back_to_the_agents_own_model(tmp_path, openrouter_key):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        client.put(
+            "/api/agents/default/session-default",
+            json={"backend": "openrouter", "model": "qwen/qwen3-coder"},
+        )
+
+        resp = client.delete("/api/agents/default/session-default")
+
+        assert resp.json() == {
+            "backend": "openai",
+            "model": "stub-model",
+            "saved": False,
+        }
+        session = client.post("/api/sessions", json={}).json()
+        assert session["model"] == "stub-model"
+
+
+def test_a_default_on_a_backend_without_a_key_is_refused(tmp_path, openrouter_key):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.put(
+            "/api/agents/default/session-default",
+            json={"backend": "anthropic", "model": "claude"},
+        )
+        assert resp.status_code == 400
+
+        assert (
+            client.put(
+                "/api/agents/nope/session-default",
+                json={"backend": "openai", "model": "x"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.put(
+                "/api/agents/default/session-default",
+                json={"backend": "openai", "model": ""},
+            ).status_code
+            == 422
+        )
+
+
 def test_agents_and_tools_listing(tmp_path):
     app = make_app(tmp_path)
     with TestClient(app) as client:

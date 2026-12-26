@@ -75,7 +75,23 @@ class SendMessageRequest(BaseModel):
         return self
 
 
+class SessionDefaultRequest(BaseModel):
+    backend: Backend = Field(description="One of GET /config's backends.")
+    model: str = Field(min_length=1)
+
+
 # --- Responses ---
+
+
+class SessionDefault(BaseModel):
+    """The model an agent's new sessions start on."""
+
+    backend: str
+    model: str
+    saved: bool = Field(
+        description="True when set from Settings; false when it is the "
+        "agent's own LLM, as built in code."
+    )
 
 
 class AgentInfo(BaseModel):
@@ -84,9 +100,10 @@ class AgentInfo(BaseModel):
     name: str
     display_name: str
     workspace_root: str | None = None
-    model: str
+    model: str = Field(description="The agent's own LLM, as built in code.")
     backend: str
     tools: list[str]
+    session_default: SessionDefault
 
 
 class ConfigResponse(BaseModel):

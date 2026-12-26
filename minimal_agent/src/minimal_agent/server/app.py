@@ -28,6 +28,7 @@ from ..config import settings
 from ..llm import LLMRegistry
 from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
 from .routes import api_router
+from .session_defaults import SessionDefaults
 
 _STATIC_DIR = Path(__file__).parent / "static"
 
@@ -76,7 +77,9 @@ class App(FastAPI):
 
     Each session runs on its own model, which a message can switch to any
     backend in `app.llms.backends()`: the agents' own, and any other with
-    an API key in the environment. A new session starts on its agent's LLM.
+    an API key in the environment. A new session starts on the model saved
+    for its agent in `app.session_defaults` (set from the UI's Settings),
+    else on its agent's LLM.
 
     Args:
         agents: A single Agent, or a dict mapping names to Agents. Names
@@ -124,6 +127,7 @@ class App(FastAPI):
         for agent in self.agents.values():
             agent.session_manager = self.session_manager
         self.llms = LLMRegistry(agent.llm for agent in self.agents.values())
+        self.session_defaults = SessionDefaults(base_dir)
 
         self.include_router(api_router, prefix="/api")
         self._ui_mounted = False

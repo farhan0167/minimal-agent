@@ -57,10 +57,21 @@ class SessionClient:
         self.feed = feed
         self.llms = llms
 
-    async def create(self, agent_name: str | None = None) -> str:
+    async def create(
+        self,
+        agent_name: str | None = None,
+        *,
+        backend: Backend | None = None,
+        model: str | None = None,
+    ) -> str:
         """Start a session on the named agent and return its id. The name can
-        be left out when only one agent is registered."""
-        _, session = await create_session(self.agents, agent_name)
+        be left out when only one agent is registered. backend and model,
+        given together, are the model it starts on instead of the agent's
+        own; raises BackendUnavailableError for a backend llms can't build."""
+        self._check_backend(backend)
+        _, session = await create_session(
+            self.agents, agent_name, backend=backend, model=model
+        )
         return session.session_id
 
     async def send(
@@ -83,12 +94,7 @@ class SessionClient:
         from the run this message starts, or from the next run when it
         joins one already going. Raises BackendUnavailableError for a
         backend llms can't build."""
-        if (
-            backend is not None
-            and self.llms is not None
-            and backend not in self.llms.backends()
-        ):
-            raise BackendUnavailableError(f"Backend {backend.value!r} is not available")
+        self._check_backend(backend)
         return await self._put(
             session_id,
             InboxKind.USER,
@@ -208,6 +214,14 @@ class SessionClient:
         `after`, then waits for new ones. Never ends on its own."""
         find_owner(self.agents, session_id)
         return self.feed.watch(session_id, after=after)
+
+    def _check_backend(self, backend: Backend | None) -> None:
+        if (
+            backend is not None
+            and self.llms is not None
+            and backend not in self.llms.backends()
+        ):
+            raise BackendUnavailableError(f"Backend {backend.value!r} is not available")
 
     async def _awaiting_approval(
         self, agent: Agent, session_id: str

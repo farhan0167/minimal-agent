@@ -201,16 +201,24 @@ class Agent:
         """The workspace this agent was constructed for, if any."""
         return self._workspace_root
 
-    async def create_session(self, workspace_root: Path | None = None) -> Session:
+    async def create_session(
+        self,
+        workspace_root: Path | None = None,
+        *,
+        backend: str | None = None,
+        model: str | None = None,
+    ) -> Session:
         """Create a new session carrying this agent's identity.
 
-        Identity (behavior prompt, model/backend, context sources) comes
-        from the agent; persistence wiring comes from the attached
-        SessionManager — callers state each exactly once. Passes identity,
-        not a rendered prompt: SESSION sources gather at the context's
-        first assemble(), inside the session. workspace_root defaults to
-        the root the Agent was constructed with; passing neither there
-        nor here raises ValueError.
+        Identity (behavior prompt, context sources) comes from the agent;
+        persistence wiring comes from the attached SessionManager — callers
+        state each exactly once. Passes identity, not a rendered prompt:
+        SESSION sources gather at the context's first assemble(), inside
+        the session. workspace_root defaults to the root the Agent was
+        constructed with; passing neither there nor here raises ValueError.
+
+        backend and model, given together, are the model the session starts
+        on (see Session.set_model); by default the agent's own LLM.
         """
         root = workspace_root or self._workspace_root
         if root is None:
@@ -218,9 +226,11 @@ class Agent:
                 "workspace_root required — pass it to create_session() "
                 "or to the Agent constructor"
             )
+        if (backend is None) != (model is None):
+            raise ValueError("backend and model go together")
         return self._session_manager.create_session(
-            model=self._llm.model,
-            backend=self._llm.backend,
+            model=model or self._llm.model,
+            backend=backend or self._llm.backend,
             behavior_prompt=self._behavior_prompt,
             workspace_root=str(root),
             context_sources=self._context_sources,
