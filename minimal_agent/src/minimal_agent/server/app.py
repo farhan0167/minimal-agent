@@ -27,6 +27,7 @@ from ..agent import Agent, SessionManager
 from ..config import settings
 from ..llm import LLMRegistry
 from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
+from .local_server import LocalServerStore
 from .routes import api_router
 from .session_defaults import SessionDefaults
 
@@ -79,7 +80,8 @@ class App(FastAPI):
     backend in `app.llms.backends()`: the agents' own, and any other with
     an API key in the environment. A new session starts on the model saved
     for its agent in `app.session_defaults` (set from the UI's Settings),
-    else on its agent's LLM.
+    else on its agent's LLM. The `localhost` backend talks to the server
+    saved in `app.local_server`, also set from Settings.
 
     Args:
         agents: A single Agent, or a dict mapping names to Agents. Names
@@ -128,6 +130,9 @@ class App(FastAPI):
             agent.session_manager = self.session_manager
         self.llms = LLMRegistry(agent.llm for agent in self.agents.values())
         self.session_defaults = SessionDefaults(base_dir)
+        self.local_server = LocalServerStore(base_dir)
+        if (saved := self.local_server.get()) is not None:
+            self.llms.set_local_server(*saved)
 
         self.include_router(api_router, prefix="/api")
         self._ui_mounted = False

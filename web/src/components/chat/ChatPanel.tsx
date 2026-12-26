@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { useChatRuntime } from "../../hooks/use-chat-runtime";
 import type { ModelChoice, ReasoningState } from "../../hooks/use-chat-runtime";
-import { getConfig } from "../../api/config";
+import { getConfig, onConfigChanged } from "../../api/config";
 import { getSession } from "../../api/sessions";
 import { getTools } from "../../api/tools";
 import { buildToolUIs } from "../tools";
@@ -58,6 +58,13 @@ export function ChatPanel({ sessionId, agent, onModelSent }: ChatPanelProps) {
       current = false;
     };
   }, [sessionId]);
+  useEffect(
+    () =>
+      onConfigChanged(() => {
+        getConfig().then((config) => setBackends(config.backends));
+      }),
+    [],
+  );
 
   const { runtime, isLoaded, wakeup, cancelWakeup, waits, cancelWait, decide } =
     useChatRuntime(sessionId, reasoningRef, modelRef, onModelSent);

@@ -1,6 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { resetSessionDefault, setSessionDefault } from "../../api/agents";
-import { type AgentConfig, type ServerConfig, getConfig } from "../../api/config";
+import {
+  type AgentConfig,
+  type LocalServerInfo,
+  type ServerConfig,
+  clearLocalServer,
+  getConfig,
+  notifyConfigChanged,
+  setLocalServer,
+} from "../../api/config";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field, Select } from "../ui/Field";
@@ -12,12 +20,17 @@ interface SettingsDialogProps {
 }
 
 /**
- * App settings. Today one setting per agent: the model its new sessions
- * start on. A session's own model is changed from the chat box and is not
- * here; changing the default never moves an open session.
+ * App settings: the local server the `localhost` backend talks to, and per
+ * agent the model its new sessions start on. A session's own model is
+ * changed from the chat box and is not here; changing the default never
+ * moves an open session.
  */
 export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const [config, setConfig] = useState<ServerConfig | null>(null);
+
+  const reload = useCallback(async () => {
+    setConfig(await getConfig());
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -30,9 +43,20 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
     };
   }, [open]);
 
+  const onLocalServerChange = async () => {
+    await reload();
+    notifyConfigChanged();
+  };
+
   return (
     <Dialog open={open} onClose={onClose} title="Settings">
       <div className="flex flex-col gap-6 p-6">
+        {config && (
+          <LocalServerForm
+            saved={config.local_server}
+            onChange={onLocalServerChange}
+          />
+        )}
         <div className="flex flex-col gap-1">
           <Text variant="label" as="h3">
             New sessions
@@ -150,6 +174,128 @@ function SessionDefaultForm({ agent, backends, showName }: SessionDefaultFormPro
         </Button>
         <Button variant="primary" type="submit" disabled={busy || !changed || !trimmed}>
           {busy ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+interface LocalServerFormProps {
+  saved: LocalServerInfo | null;
+  onChange: () => Promise<void>;
+}
+
+/** Where the `localhost` backend sends requests: an OpenAI-compatible server
+ *  such as Ollama, vLLM, llama.cpp or LM Studio. Saving checks it answers. */
+function LocalServerForm({ saved, onChange }: LocalServerFormProps) {
+  const [baseUrl, setBaseUrl] = useState(saved?.base_url ?? "");
+  const [apiKey, setApiKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [found, setFound] = useState<string[] | null>(null);
+
+  const trimmed = baseUrl.trim();
+  const changed = trimmed !== (saved?.base_url ?? "") || apiKey !== "";
+
+  const run = async (request: () => Promise<void>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await request();
+      setApiKey("");
+      await onChange();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't save");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      const result = await setLocalServer({
+        base_url: trimmed,
+        api_key: apiKey === "" ? undefined : apiKey,
+      });
+      setBaseUrl(result.base_url);
+      setFound(result.models);
+    });
+  };
+
+  const remove = () =>
+    void run(async () => {
+      await clearLocalServer();
+      setBaseUrl("");
+      setFound(null);
+    });
+
+  let status: string;
+  if (found) {
+    status =
+      found.length > 0
+        ? `Connected. It serves ${found.slice(0, 5).join(", ")}${found.length > 5 ? ", …" : ""}.`
+        : "Connected. It lists no models; type the name yours expects.";
+  } else if (saved) {
+    status = "The localhost backend uses this server.";
+  } else {
+    status = "Set one to make the localhost backend available.";
+  }
+
+  return (
+    <form onSubmit={save} className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <Text variant="label" as="h3">
+          Local server
+        </Text>
+        <Text variant="caption">
+          An OpenAI-compatible server on your machine or network: Ollama, vLLM,
+          llama.cpp, LM Studio.
+        </Text>
+      </div>
+      <Field label="Base URL" hint={status}>
+        {({ id, className }) => (
+          <input
+            id={id}
+            className={className}
+            value={baseUrl}
+            spellCheck={false}
+            placeholder="http://localhost:11434/v1"
+            onChange={(e) => {
+              setBaseUrl(e.target.value);
+              setFound(null);
+            }}
+            disabled={busy}
+          />
+        )}
+      </Field>
+      <Field label="API key">
+        {({ id, className }) => (
+          <input
+            id={id}
+            type="password"
+            autoComplete="off"
+            className={className}
+            value={apiKey}
+            placeholder={
+              saved?.has_api_key ? "Saved. Type to replace it." : "Optional"
+            }
+            onChange={(e) => setApiKey(e.target.value)}
+            disabled={busy}
+          />
+        )}
+      </Field>
+      {error && (
+        <Text variant="caption" role="alert">
+          {error}
+        </Text>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" onClick={remove} disabled={busy || !saved}>
+          Remove
+        </Button>
+        <Button variant="primary" type="submit" disabled={busy || !changed || !trimmed}>
+          {busy ? "Checking…" : "Save"}
         </Button>
       </div>
     </form>

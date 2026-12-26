@@ -80,7 +80,38 @@ class SessionDefaultRequest(BaseModel):
     model: str = Field(min_length=1)
 
 
+class LocalServerRequest(BaseModel):
+    base_url: str = Field(
+        description="The server's OpenAI-compatible root, such as "
+        "http://localhost:11434/v1 for Ollama."
+    )
+    api_key: str | None = Field(
+        default=None,
+        description="For servers that need one. Null keeps the saved key; an "
+        "empty string removes it.",
+    )
+
+    @model_validator(mode="after")
+    def _http_url(self) -> "LocalServerRequest":
+        self.base_url = self.base_url.strip().rstrip("/")
+        if not self.base_url.startswith(("http://", "https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return self
+
+
 # --- Responses ---
+
+
+class LocalServerInfo(BaseModel):
+    """The local server the `localhost` backend talks to. The key itself is
+    never sent back."""
+
+    base_url: str
+    has_api_key: bool
+
+
+class LocalServerSaved(LocalServerInfo):
+    models: list[str] = Field(description="What the server said it serves.")
 
 
 class SessionDefault(BaseModel):
@@ -116,8 +147,12 @@ class ConfigResponse(BaseModel):
         description="Set when exactly one agent is registered.",
     )
     backends: list[str] = Field(
-        description="Backends a session can switch to: the agents' own, and "
-        "any other with an API key in the server's environment.",
+        description="Backends a session can switch to: the agents' own, any "
+        "other with an API key in the server's environment, and localhost "
+        "once a local server is set.",
+    )
+    local_server: LocalServerInfo | None = Field(
+        default=None, description="Set from Settings; null when none is."
     )
 
 

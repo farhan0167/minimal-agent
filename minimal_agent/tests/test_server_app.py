@@ -26,6 +26,11 @@ from minimal_agent.llm.types import (
     ToolCallDelta,
     Usage,
 )
+from minimal_agent.server.local_server import (
+    LocalServerUnreachableError,
+    check_local_server,
+)
+from minimal_agent.server.routes import local_server as local_server_routes
 from minimal_agent.tools.base import BaseTool
 from minimal_agent.tools.builtin import Event, Sleep, WaitFor
 from minimal_agent.tools.context import ToolContext
@@ -314,6 +319,114 @@ def test_a_default_on_a_backend_without_a_key_is_refused(tmp_path, openrouter_ke
             ).status_code
             == 422
         )
+
+
+@pytest.fixture
+def local_server_answers(monkeypatch):
+    """The local server check, answering without a network call."""
+    checked = []
+
+    async def answer(base_url, api_key):
+        checked.append((base_url, api_key))
+        return ["llama3.2"]
+
+    monkeypatch.setattr(local_server_routes, "check_local_server", answer)
+    return checked
+
+
+def test_a_local_server_makes_localhost_a_backend(tmp_path, local_server_answers):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        assert "localhost" not in client.get("/api/config").json()["backends"]
+
+        resp = client.put(
+            "/api/local-server", json={"base_url": "http://localhost:11434/v1/"}
+        )
+
+        assert resp.json() == {
+            "base_url": "http://localhost:11434/v1",
+            "has_api_key": False,
+            "models": ["llama3.2"],
+        }
+        config = client.get("/api/config").json()
+        assert "localhost" in config["backends"]
+        assert config["local_server"] == {
+            "base_url": "http://localhost:11434/v1",
+            "has_api_key": False,
+        }
+
+
+def test_the_local_server_survives_a_restart_and_keeps_its_key_private(
+    tmp_path, local_server_answers
+):
+    with TestClient(make_app(tmp_path)) as client:
+        client.put(
+            "/api/local-server",
+            json={"base_url": "http://localhost:8000/v1", "api_key": "local-key"},
+        )
+    saved = tmp_path / "sessions" / "local_server.json"
+    assert saved.stat().st_mode & 0o777 == 0o600
+
+    with TestClient(make_app(tmp_path)) as client:
+        config = client.get("/api/config").json()
+        assert "localhost" in config["backends"]
+        assert config["local_server"]["has_api_key"] is True
+        assert "local-key" not in json.dumps(config)
+
+
+def test_a_new_url_keeps_the_saved_key_unless_told(tmp_path, local_server_answers):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        client.put(
+            "/api/local-server",
+            json={"base_url": "http://localhost:8000/v1", "api_key": "local-key"},
+        )
+        kept = client.put(
+            "/api/local-server", json={"base_url": "http://localhost:9000/v1"}
+        ).json()
+        removed = client.put(
+            "/api/local-server",
+            json={"base_url": "http://localhost:9000/v1", "api_key": ""},
+        ).json()
+
+    assert kept["has_api_key"] is True
+    assert removed["has_api_key"] is False
+    assert local_server_answers[1] == ("http://localhost:9000/v1", "local-key")
+
+
+def test_a_local_server_that_does_not_answer_is_refused(tmp_path, monkeypatch):
+    async def no_answer(base_url, api_key):
+        raise LocalServerUnreachableError(f"No server answered at {base_url}")
+
+    monkeypatch.setattr(local_server_routes, "check_local_server", no_answer)
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.put(
+            "/api/local-server", json={"base_url": "http://localhost:1/v1"}
+        )
+        assert resp.status_code == 400
+        assert "localhost:1" in resp.json()["detail"]
+        assert client.get("/api/config").json()["local_server"] is None
+
+        not_a_url = client.put("/api/local-server", json={"base_url": "localhost"})
+        assert not_a_url.status_code == 422
+
+
+def test_removing_the_local_server(tmp_path, local_server_answers):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        client.put("/api/local-server", json={"base_url": "http://localhost:8000/v1"})
+
+        assert client.delete("/api/local-server").status_code == 204
+
+        config = client.get("/api/config").json()
+        assert "localhost" not in config["backends"]
+        assert config["local_server"] is None
+
+
+async def test_the_check_reports_a_server_that_is_not_there(unused_tcp_port):
+    with pytest.raises(LocalServerUnreachableError, match="No OpenAI-compatible"):
+        await check_local_server(f"http://127.0.0.1:{unused_tcp_port}/v1", None)
 
 
 def test_agents_and_tools_listing(tmp_path):

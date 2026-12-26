@@ -114,3 +114,39 @@ def test_api_key_for_reads_each_backends_own_key(env):
     assert settings.api_key_for(Backend.OPENAI) == "openai-key"
     assert settings.api_key_for(Backend.OPENROUTER) == "openrouter-key"
     assert settings.api_key_for(Backend.ANTHROPIC) is None
+
+
+def test_a_local_server_makes_localhost_available(env):
+    registry = LLMRegistry()
+    assert Backend.LOCALHOST not in registry.backends()
+
+    registry.set_local_server("http://localhost:11434/v1")
+
+    assert Backend.LOCALHOST in registry.backends()
+    llm = registry.get(Backend.LOCALHOST, "llama3.2")
+    assert "localhost:11434" in str(llm.raw.base_url)
+    assert llm.raw.api_key == "not-needed"
+
+
+def test_a_new_local_server_url_replaces_the_client(env):
+    registry = LLMRegistry()
+    registry.set_local_server("http://localhost:11434/v1")
+    registry.get(Backend.LOCALHOST, "llama3.2")
+
+    registry.set_local_server("http://localhost:8000/v1", "local-key")
+
+    llm = registry.get(Backend.LOCALHOST, "qwen")
+    assert "localhost:8000" in str(llm.raw.base_url)
+    assert llm.raw.api_key == "local-key"
+
+
+def test_clearing_the_local_server_makes_localhost_unavailable(env):
+    registry = LLMRegistry()
+    registry.set_local_server("http://localhost:11434/v1")
+    registry.get(Backend.LOCALHOST, "llama3.2")
+
+    registry.clear_local_server()
+
+    assert Backend.LOCALHOST not in registry.backends()
+    with pytest.raises(BackendUnavailableError, match="local server"):
+        registry.get(Backend.LOCALHOST, "llama3.2")

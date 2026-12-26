@@ -9,6 +9,7 @@ from fastapi import Request
 from ..agent import Agent, SessionManager
 from ..llm import LLMRegistry
 from ..sessions import SessionClient
+from .local_server import LocalServerStore
 from .session_defaults import SessionDefaults
 
 
@@ -30,3 +31,7 @@ def get_llms(request: Request) -> LLMRegistry:
 
 def get_session_defaults(request: Request) -> SessionDefaults:
     return request.app.session_defaults
+
+
+def get_local_server(request: Request) -> LocalServerStore:
+    return request.app.local_server
