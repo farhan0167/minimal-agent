@@ -150,6 +150,10 @@ const asIs = (message: ThreadMessageLike) => message;
  *  undefined means "provider default" — nothing is sent for it. */
 export type ReasoningState = { on: boolean; effort?: ReasoningEffort };
 
+/** The model the composer has picked for the session, sent with each
+ *  message. The server ignores a choice that matches what it has. */
+export type ModelChoice = { backend: string; model: string };
+
 /**
  * The assistant-ui runtime for one session.
  *
@@ -164,11 +168,16 @@ export type ReasoningState = { on: boolean; effort?: ReasoningEffort };
  *
  * `reasoningRef` carries the live Thinking on/off + effort selection. It's a
  * ref, not a prop, so toggling reasoning doesn't rebuild the runtime; send()
- * reads `.current` at send time.
+ * reads `.current` at send time. `modelRef` is the same for the picked
+ * model; null (not loaded yet, or no model typed) sends no choice.
+ * `onModelSent` hears about each choice the server took, so the session
+ * list can show it.
  */
 export function useChatRuntime(
   sessionId: string,
   reasoningRef: MutableRefObject<ReasoningState>,
+  modelRef: MutableRefObject<ModelChoice | null>,
+  onModelSent: (sessionId: string, choice: ModelChoice) => void,
 ) {
   const [state, dispatch] = useReducer(chatReducer, INITIAL_CHAT_STATE);
   const [loadedSessionId, setLoadedSessionId] = useState<string | null>(null);
@@ -193,19 +202,23 @@ export function useChatRuntime(
         setSessionTitle(sessionId, text);
       }
       const { on, effort } = reasoningRef.current;
+      const choice = modelRef.current;
       try {
         await sendMessage(sessionId, {
           message: text,
           attachments: attachments.length > 0 ? attachments : undefined,
           reasoning: on,
           effort: on ? effort : undefined,
+          backend: choice?.backend,
+          model: choice?.model,
         });
+        if (choice) onModelSent(sessionId, choice);
       } catch (err) {
         const error = err instanceof Error ? err.message : String(err);
         dispatch({ type: "send_failed", error });
       }
     },
-    [sessionId, reasoningRef],
+    [sessionId, reasoningRef, modelRef, onModelSent],
   );
 
   /** Stop leaves queued messages queued on the server, so clear() does

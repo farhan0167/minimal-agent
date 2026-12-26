@@ -5,7 +5,8 @@ from importlib.metadata import PackageNotFoundError, version
 from fastapi import APIRouter, Depends
 
 from ...agent import Agent
-from ..deps import get_agents
+from ...llm import LLMRegistry
+from ..deps import get_agents, get_llms
 from ..schemas import AgentInfo, ConfigResponse
 from ..service import display_name
 
@@ -20,7 +21,10 @@ def _version() -> str:
 
 
 @router.get("/config", response_model=ConfigResponse)
-async def get_config(agents: dict[str, Agent] = Depends(get_agents)):
+async def get_config(
+    agents: dict[str, Agent] = Depends(get_agents),
+    llms: LLMRegistry = Depends(get_llms),
+):
     return ConfigResponse(
         version=_version(),
         agents=[
@@ -37,4 +41,5 @@ async def get_config(agents: dict[str, Agent] = Depends(get_agents)):
             for name, agent in agents.items()
         ],
         default_agent=next(iter(agents)) if len(agents) == 1 else None,
+        backends=[str(backend) for backend in llms.backends()],
     )

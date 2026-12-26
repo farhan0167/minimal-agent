@@ -15,6 +15,9 @@ export interface ServerConfig {
   agents: AgentConfig[];
   /** Set when exactly one agent is registered. */
   default_agent: string | null;
+  /** Backends a session can switch to: the agents' own, and any other with
+   *  an API key in the server's environment. */
+  backends: string[];
 }
 
 export async function getConfig(): Promise<ServerConfig> {

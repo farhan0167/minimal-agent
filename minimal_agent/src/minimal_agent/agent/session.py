@@ -42,8 +42,8 @@ def _qualname(cls: type) -> str:
 
 
 class SessionConfigMismatchError(Exception):
-    """Raised when resuming a session with a different model, backend, or
-    Context class."""
+    """Raised when resuming a session with a different Context class or
+    workspace."""
 
 
 @dataclass
@@ -132,11 +132,24 @@ class Session:
 
     @property
     def model(self) -> str:
+        """The model this session runs on: the agent's own at creation,
+        then whatever set_model() last chose."""
         return self._meta.model
 
     @property
     def backend(self) -> str:
         return self._meta.backend
+
+    def set_model(self, *, backend: str, model: str) -> None:
+        """Choose the model and backend for this session's next runs. A
+        host passes the matching LLM to Agent.run(llm=...); the session
+        only records the choice."""
+        if backend == self._meta.backend and model == self._meta.model:
+            return
+        self._meta.backend = backend
+        self._meta.model = model
+        self._meta.updated_at = datetime.now(tz=timezone.utc)
+        self._save_metadata()
 
     @property
     def created_at(self) -> datetime:
@@ -245,8 +258,6 @@ class SessionManager:
         self,
         session_id: str,
         *,
-        model: str,
-        backend: str,
         behavior_prompt: str | None = None,
         context_sources: list[ContextSource] | None = None,
         context_cls: type[Context] = Context,
@@ -254,12 +265,12 @@ class SessionManager:
     ) -> Session:
         """Resume an existing session from disk.
 
-        Validates that the current model, backend, and Context class match
-        what the session was created with. Raises SessionConfigMismatchError
-        if they differ. Projection is checked for the same reason as model:
+        Validates that the current Context class matches what the session
+        was created with, and raises SessionConfigMismatchError if not:
         resuming a windowed session under the plain Context would ship the
         entire transcript to the LLM, and the reverse would silently truncate
-        history the caller believes is live.
+        history the caller believes is live. The model and backend are not
+        checked: they are the session's own choice (Session.set_model).
 
         context_sources are re-attached to the Context with the persisted
         workspace_root — gathered content is regenerated, never restored
@@ -272,20 +283,11 @@ class SessionManager:
         session_dir = self._base_dir / session_id
         meta = self.read_meta(session_id)
 
-        mismatches = []
-        if meta.model and meta.model != model:
-            mismatches.append(f"model: session={meta.model!r}, current={model!r}")
-        if meta.backend and meta.backend != backend:
-            mismatches.append(f"backend: session={meta.backend!r}, current={backend!r}")
         current_cls = _qualname(context_cls)
         if meta.context_cls != current_cls:
-            mismatches.append(
-                f"context_cls: session={meta.context_cls!r}, current={current_cls!r}"
-            )
-        if mismatches:
             raise SessionConfigMismatchError(
-                "Cannot resume session with different LLM config: "
-                + "; ".join(mismatches)
+                "Cannot resume session with a different Context class: "
+                f"context_cls: session={meta.context_cls!r}, current={current_cls!r}"
             )
 
         store = MessageStore.from_file(session_dir / "messages.jsonl")

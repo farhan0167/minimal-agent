@@ -11,6 +11,7 @@ export default function App() {
     createSession,
     selectSession,
     removeSession,
+    setSessionModel,
   } = useSessions();
 
   return (
@@ -28,7 +29,11 @@ export default function App() {
 
         <div className="flex-1 overflow-hidden">
           {activeSession ? (
-            <ChatPanel sessionId={activeSession.session_id} agent={activeSession.agent} />
+            <ChatPanel
+              sessionId={activeSession.session_id}
+              agent={activeSession.agent}
+              onModelSent={setSessionModel}
+            />
           ) : (
             <WelcomeScreen />
           )}

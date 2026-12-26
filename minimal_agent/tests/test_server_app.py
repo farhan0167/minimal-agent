@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 from minimal_agent import App
 from minimal_agent.agent import INTERRUPTED_RESPONSE_MARKER, Agent, Context
+from minimal_agent.config import Backend, settings
 from minimal_agent.llm.types import (
     ContentPart,
     GenerateResponse,
@@ -183,6 +184,41 @@ def test_health_and_config(tmp_path):
         assert agent_info["backend"] == "openai"
         assert agent_info["workspace_root"] == str(tmp_path / "ws")
         assert agent_info["tools"] == []
+
+
+def test_config_lists_the_backends_a_session_can_switch_to(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "LLM_BACKEND", Backend.OPENAI)
+    monkeypatch.setattr(settings, "LLM_BACKEND_API_KEY", None)
+    monkeypatch.setattr(settings, "OPENROUTER_API_KEY", "openrouter-key")
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", None)
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/api/config").json()["backends"] == ["openai", "openrouter"]
+
+
+def test_a_message_on_a_backend_without_a_key_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", None)
+    monkeypatch.setattr(settings, "LLM_BACKEND", Backend.OPENAI)
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        session_id = client.post("/api/sessions", json={}).json()["session_id"]
+        resp = client.post(
+            f"/api/sessions/{session_id}/messages",
+            json={"message": "hi", "backend": "anthropic", "model": "claude"},
+        )
+        assert resp.status_code == 400
+        assert "anthropic" in resp.json()["detail"]
+
+
+def test_a_backend_without_a_model_is_malformed(tmp_path):
+    app = make_app(tmp_path)
+    with TestClient(app) as client:
+        session_id = client.post("/api/sessions", json={}).json()["session_id"]
+        resp = client.post(
+            f"/api/sessions/{session_id}/messages",
+            json={"message": "hi", "backend": "openrouter"},
+        )
+        assert resp.status_code == 422
 
 
 def test_agents_and_tools_listing(tmp_path):

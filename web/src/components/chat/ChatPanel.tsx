@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { useChatRuntime } from "../../hooks/use-chat-runtime";
-import type { ReasoningState } from "../../hooks/use-chat-runtime";
+import type { ModelChoice, ReasoningState } from "../../hooks/use-chat-runtime";
+import { getConfig } from "../../api/config";
+import { getSession } from "../../api/sessions";
 import { getTools } from "../../api/tools";
 import { buildToolUIs } from "../tools";
 import { DecideApprovalContext } from "../tools/approval";
@@ -10,9 +12,11 @@ import { Thread } from "./Thread";
 interface ChatPanelProps {
   sessionId: string;
   agent: string | null;
+  /** Called after a message that chose a model was sent. */
+  onModelSent: (sessionId: string, choice: ModelChoice) => void;
 }
 
-export function ChatPanel({ sessionId, agent }: ChatPanelProps) {
+export function ChatPanel({ sessionId, agent, onModelSent }: ChatPanelProps) {
   // Per-turn reasoning knobs. Held in state (to drive the controls) and
   // mirrored to a ref the runtime adapter reads at send time — the ref keeps
   // the memoized adapter stable across toggles (no runtime rebuild).
@@ -24,8 +28,39 @@ export function ChatPanel({ sessionId, agent }: ChatPanelProps) {
     reasoningRef.current = reasoning;
   }, [reasoning]);
 
+  // The session's model, the same way: state for the picker, a ref for
+  // send(). It starts as what the session is on, and is kept with the id of
+  // the session it was loaded for, so a switch to another session shows no
+  // stale picker. An empty model sends no choice.
+  const [picked, setPicked] = useState<{
+    sessionId: string;
+    choice: ModelChoice;
+  } | null>(null);
+  const [backends, setBackends] = useState<string[]>([]);
+  const model = picked?.sessionId === sessionId ? picked.choice : null;
+  const modelRef = useRef<ModelChoice | null>(null);
+  useEffect(() => {
+    modelRef.current = model?.model.trim()
+      ? { backend: model.backend, model: model.model.trim() }
+      : null;
+  }, [model]);
+  useEffect(() => {
+    let current = true;
+    Promise.all([getSession(sessionId), getConfig()]).then(([session, config]) => {
+      if (!current) return;
+      setPicked({
+        sessionId,
+        choice: { backend: session.backend, model: session.model },
+      });
+      setBackends(config.backends);
+    });
+    return () => {
+      current = false;
+    };
+  }, [sessionId]);
+
   const { runtime, isLoaded, wakeup, cancelWakeup, waits, cancelWait, decide } =
-    useChatRuntime(sessionId, reasoningRef);
+    useChatRuntime(sessionId, reasoningRef, modelRef, onModelSent);
   const [toolUIs, setToolUIs] = useState<ReturnType<typeof buildToolUIs>>([]);
 
   useEffect(() => {
@@ -53,6 +88,9 @@ export function ChatPanel({ sessionId, agent }: ChatPanelProps) {
           <Thread
             reasoning={reasoning}
             onReasoningChange={setReasoning}
+            model={model}
+            backends={backends}
+            onModelChange={(choice) => setPicked({ sessionId, choice })}
             wakeup={wakeup}
             onCancelWakeup={cancelWakeup}
             waits={waits}

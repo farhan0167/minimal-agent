@@ -8,6 +8,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, model_validator
 
 from ..agent.wakeup import WakeupSlot
+from ..config import Backend
 from ..llm.types import ContentPart, Message, ReasoningEffort, Role
 
 
@@ -49,7 +50,9 @@ class InboxItem(BaseModel):
 
     run_at is when the item is due (None means now). Items with the same
     dedupe_key are stored once. reasoning and effort are the Thinking
-    settings for the run a USER item starts; see agent.run(). Only
+    settings for the run a USER item starts; see agent.run(). backend and
+    model, given together and only on USER items, choose the session's
+    model from the run that item starts on; see Session.set_model(). Only
     REMINDER items take a slot; see WakeupSlot.
 
     A NOTIFICATION item with an event waits for it, and for its event_key
@@ -65,6 +68,8 @@ class InboxItem(BaseModel):
     dedupe_key: str | None = None
     reasoning: bool = True
     effort: ReasoningEffort | None = None
+    backend: Backend | None = None
+    model: str | None = None
     slot: WakeupSlot | None = None
     event: str | None = None
     event_key: str | None = None
@@ -84,6 +89,10 @@ class InboxItem(BaseModel):
             raise ValueError("an event_key needs an event")
         if (self.decision is not None) != (self.kind == InboxKind.APPROVAL):
             raise ValueError("APPROVAL items, and only they, take a decision")
+        if (self.backend is None) != (self.model is None):
+            raise ValueError("backend and model go together")
+        if self.model is not None and self.kind != InboxKind.USER:
+            raise ValueError("only USER items choose a model")
         return self
 
     def is_due(self, now: datetime) -> bool:

@@ -101,6 +101,7 @@ class Agent:
             if reasoning_config is not None
             else llm
         )
+        self._reasoning_config = reasoning_config
         # Identity lives here; persistence policy lives in the manager.
         # The default manager records under .minimal_agent/sessions.
         self._session_manager = (
@@ -187,7 +188,7 @@ class Agent:
 
     @property
     def llm(self) -> LLM:
-        """The LLM this agent runs on."""
+        """The LLM this agent runs on, unless a run overrides it."""
         return self._llm
 
     @property
@@ -234,8 +235,9 @@ class Agent:
         The system prompt is rebuilt fresh at the resumed context's first
         assemble(), against the session's persisted workspace root
         (rebuild, don't restore). Raises SessionConfigMismatchError if
-        the session's model, backend, Context class, or workspace don't
-        match this agent's.
+        the session's Context class or workspace don't match this agent's.
+        A session on another model resumes: the model is the session's
+        choice (Session.set_model), passed to run() as an override.
 
         wakeup is for hosts that can resume the session later; see
         SessionView.wakeup.
@@ -244,8 +246,6 @@ class Agent:
         self._resolve_load_root(meta)
         return self._session_manager.load_session(
             session_id,
-            model=self._llm.model,
-            backend=self._llm.backend,
             behavior_prompt=self._behavior_prompt,
             context_sources=self._context_sources,
             context_cls=self._context_cls,
@@ -280,10 +280,18 @@ class Agent:
             "and the Agent has none — cannot rebuild the system prompt"
         )
 
+    def _llm_for_run(self, llm: LLM | None) -> LLM:
+        if llm is None:
+            return self._llm
+        if self._reasoning_config is not None and llm.backend == self._llm.backend:
+            return llm.construct_with_reasoning(self._reasoning_config)
+        return llm
+
     async def run(
         self,
         context: Context,
         *,
+        llm: LLM | None = None,
         stream: bool = False,
         on_usage: Optional[OnUsageCallback] = None,
         permission_callback: Optional[PermissionCallback] = None,
@@ -315,6 +323,14 @@ class Agent:
             assistant `Message` (the one added to context). Tool-result yields
             are always `Message`. Callers should `isinstance`-check to tell a
             live delta from a committed message.
+
+        Model:
+            llm: Runs this run on another LLM than the agent's own, such as
+                the model a user picked for the session. run.start records
+                the one used, and tools get it as ToolContext.llm. The
+                agent's reasoning_config is applied to it when it is on the
+                agent's own backend; on another backend it is used as given,
+                because a reasoning config is written for one provider.
 
         Callbacks:
             on_usage: Called with the Usage from each LLM API call.
@@ -359,6 +375,7 @@ class Agent:
         call.response with latency and usage. On a bare context the scope
         is a NullScope and the same emissions go nowhere.
         """
+        llm = self._llm_for_run(llm)
         context.begin_run()
         # The SESSION snapshot must exist before run.start is emitted:
         # the event's system_prompt is blob-interned as the run record's
@@ -369,8 +386,8 @@ class Agent:
         events = context.events
         events.emit(
             RunStart(
-                model=self._llm.model,
-                backend=str(self._llm.backend),
+                model=llm.model,
+                backend=str(llm.backend),
                 tools_json=self._tools_json,
                 system_prompt=context.system_prompt,
                 store_len=len(context.store),
@@ -388,6 +405,7 @@ class Agent:
                     ask_callback=ask_callback,
                     session=context.session,
                     suspend=suspend,
+                    llm=llm,
                 )
                 messages = await context.assemble()
                 calls += 1
@@ -396,7 +414,7 @@ class Agent:
                 if stream:
                     acc = StreamAccumulator()
                     usage: Optional[Usage] = None
-                    async for chunk in self._llm.stream(
+                    async for chunk in llm.stream(
                         messages=messages,
                         tools=self._llm_tools,
                         tool_choice="auto",
@@ -416,7 +434,7 @@ class Agent:
                     reasoning_trace = acc.reasoning or None
                     tool_calls = acc.tool_calls()
                 else:
-                    resp = await self._llm.generate(
+                    resp = await llm.generate(
                         messages=messages,
                         tools=self._llm_tools,
                         tool_choice="auto",

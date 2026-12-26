@@ -1,4 +1,5 @@
 from .llm import LLM, StreamAccumulator, ToolChoice, accumulate_tool_calls
+from .registry import BackendUnavailableError, LLMRegistry
 from .types import (
     AudioPart,
     ContentPart,
@@ -22,6 +23,8 @@ from .types import (
 
 __all__ = [
     "LLM",
+    "LLMRegistry",
+    "BackendUnavailableError",
     "Message",
     "ReasoningConfig",
     "Role",

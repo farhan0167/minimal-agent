@@ -7,7 +7,9 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 
 from ..agent import INTERRUPTED_RESPONSE_MARKER, Agent, Session
+from ..config import Backend
 from ..events import RunEndStatus
+from ..llm import LLM, LLMRegistry
 from ..llm.types import Message, Role, StreamChunk, Usage
 from .approvals import apply_decision, ask_later
 from .feed import SessionEventType, SessionFeed
@@ -45,12 +47,21 @@ class InboxQueue:
 
 
 class Worker:
+    """llms builds the LLM for each session's chosen model; by default one
+    seeded with the agents' own LLMs."""
+
     def __init__(
-        self, agents: dict[str, Agent], inbox: Inbox, feed: SessionFeed
+        self,
+        agents: dict[str, Agent],
+        inbox: Inbox,
+        feed: SessionFeed,
+        *,
+        llms: LLMRegistry | None = None,
     ) -> None:
         self.agents = agents
         self.inbox = inbox
         self.feed = feed
+        self.llms = llms or LLMRegistry(agent.llm for agent in agents.values())
         self.stopping = asyncio.Event()
         self.cut_short: set[str] = set()
 
@@ -83,6 +94,28 @@ class Worker:
         await self.add_to_transcript(claim, agent, session)
         if needs_reply(session):
             await self.run_agent(claim, agent, session)
+            save_model_choice(claim, session)
+
+    def llm_for(self, claim: Claim, agent: Agent, session: Session) -> LLM | None:
+        """The LLM to override the agent's with for the session's model,
+        after the claim's choice if it made one; None when that is the
+        agent's own. A choice that can't be built, such as a backend whose
+        key was removed, falls back to the agent's own model, and the
+        session records that."""
+        save_model_choice(claim, session)
+        own = agent.llm
+        if session.backend == own.backend and session.model == own.model:
+            return None
+        try:
+            return self.llms.get(Backend(session.backend), session.model, default=own)
+        except ValueError as e:
+            logger.warning(
+                "session %s: %s; running on the agent's own model",
+                session.session_id,
+                e,
+            )
+            session.set_model(backend=own.backend, model=own.model)
+            return None
 
     async def add_to_transcript(
         self, claim: Claim, agent: Agent, session: Session
@@ -131,10 +164,12 @@ class Worker:
             {"item_ids": [i.id for i in claim.items]},
             run_id=claim.run_id,
         )
+        llm = self.llm_for(claim, agent, session)
         with self.inbox.stops.watch(session_id) as stop:
             try:
                 run = agent.run(
                     session.context,
+                    llm=llm,
                     stream=True,
                     on_usage=add_usage,
                     permission_callback=ask_later(self.feed, claim),
@@ -260,6 +295,16 @@ def thinking_settings(claim: Claim) -> dict:
         if item.kind == InboxKind.USER:
             return {"reasoning": item.reasoning, "effort": item.effort}
     return {}
+
+
+def save_model_choice(claim: Claim, session: Session) -> None:
+    """Save the model the newest USER item in the claim chose, if any. After
+    a run, that includes items that joined it, so their choice applies from
+    the next run."""
+    for item in reversed(claim.items):
+        if item.kind == InboxKind.USER and item.model is not None:
+            session.set_model(backend=item.backend, model=item.model)
+            return
 
 
 def interrupted_reply(text: str) -> Message:

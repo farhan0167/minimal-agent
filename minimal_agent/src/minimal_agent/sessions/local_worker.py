@@ -5,6 +5,7 @@ import logging
 from contextlib import suppress
 
 from ..agent import Agent
+from ..llm import LLMRegistry
 from .feed import SessionFeed
 from .items import InboxItem, InboxKind
 from .local_inbox import LocalInbox
@@ -37,10 +38,11 @@ class LocalWorker(Worker):
         inbox: LocalInbox,
         feed: SessionFeed,
         *,
+        llms: LLMRegistry | None = None,
         max_concurrent: int = 8,
         shutdown_timeout: float = 30.0,
     ) -> None:
-        super().__init__(agents, inbox, feed)
+        super().__init__(agents, inbox, feed, llms=llms)
         self.inbox: LocalInbox = inbox
         self.max_concurrent = max_concurrent
         self.shutdown_timeout = shutdown_timeout

@@ -25,6 +25,7 @@ from starlette.types import Scope
 
 from ..agent import Agent, SessionManager
 from ..config import settings
+from ..llm import LLMRegistry
 from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
 from .routes import api_router
 
@@ -73,6 +74,10 @@ class App(FastAPI):
     lifespan can use it too. One process per sessions folder: a second
     process on the same folder fails at startup with FolderInUseError.
 
+    Each session runs on its own model, which a message can switch to any
+    backend in `app.llms.backends()`: the agents' own, and any other with
+    an API key in the environment. A new session starts on its agent's LLM.
+
     Args:
         agents: A single Agent, or a dict mapping names to Agents. Names
             appear in the UI's agent picker and in the per-session sidecar.
@@ -118,6 +123,7 @@ class App(FastAPI):
         # listable and resumable through this App.
         for agent in self.agents.values():
             agent.session_manager = self.session_manager
+        self.llms = LLMRegistry(agent.llm for agent in self.agents.values())
 
         self.include_router(api_router, prefix="/api")
         self._ui_mounted = False
@@ -133,8 +139,12 @@ class App(FastAPI):
     async def _run_agents(self):
         inbox = LocalInbox(self.session_manager.base_dir)
         try:
-            self._client = SessionClient(self.agents, inbox, MemoryFeed())
-            async with LocalWorker(self.agents, inbox, self._client.feed):
+            self._client = SessionClient(
+                self.agents, inbox, MemoryFeed(), llms=self.llms
+            )
+            async with LocalWorker(
+                self.agents, inbox, self._client.feed, llms=self.llms
+            ):
                 yield
         finally:
             self._client = None

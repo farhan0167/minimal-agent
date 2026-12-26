@@ -1,6 +1,6 @@
 import { AuiIf, ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowDownIcon } from "lucide-react";
-import type { ReasoningState } from "../../hooks/use-chat-runtime";
+import type { ModelChoice, ReasoningState } from "../../hooks/use-chat-runtime";
 import type { EventWait, Wakeup } from "../../lib/chat-state";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
@@ -13,6 +13,10 @@ interface ThreadProps {
   /** Per-turn reasoning knobs, owned by ChatPanel, rendered in the composer. */
   reasoning: ReasoningState;
   onReasoningChange: (next: ReasoningState) => void;
+  /** The session's model, owned by ChatPanel, rendered in the composer. */
+  model: ModelChoice | null;
+  backends: string[];
+  onModelChange: (next: ModelChoice) => void;
   /** The agent's booked wake-up, shown in the composer with a Cancel. */
   wakeup: Wakeup | null;
   onCancelWakeup: () => void;
@@ -31,6 +35,9 @@ interface ThreadProps {
 export function Thread({
   reasoning,
   onReasoningChange,
+  model,
+  backends,
+  onModelChange,
   wakeup,
   onCancelWakeup,
   waits,
@@ -73,6 +80,9 @@ export function Thread({
             <Composer
               reasoning={reasoning}
               onReasoningChange={onReasoningChange}
+              model={model}
+              backends={backends}
+              onModelChange={onModelChange}
               wakeup={wakeup}
               onCancelWakeup={onCancelWakeup}
               waits={waits}
