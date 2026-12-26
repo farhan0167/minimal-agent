@@ -132,6 +132,18 @@ async def test_single_agent_returns_result():
     assert "[Sub-agent 1:" in result
 
 
+async def test_sub_agents_run_on_the_calling_runs_llm():
+    built_with = _make_llm(text="from the tool's own llm")
+    runs_on = _make_llm(text="from the session's model")
+    tool = _make_tool(llm=built_with)
+
+    args = SpawnAgentsInput(agents=[SubAgentSpec(task="look")])
+    result = await tool.invoke(args, ToolContext(llm=runs_on))
+
+    assert "from the session's model" in result
+    built_with.generate.assert_not_called()
+
+
 async def test_multiple_agents_run_concurrently():
     """Multiple sub-agents all produce results."""
     call_count = 0

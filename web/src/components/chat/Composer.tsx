@@ -4,12 +4,13 @@ import {
   QueueItemPrimitive,
 } from "@assistant-ui/react";
 import { ArrowUpIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
-import type { ReasoningState } from "../../hooks/use-chat-runtime";
+import type { ModelChoice, ReasoningState } from "../../hooks/use-chat-runtime";
 import type { EventWait, Wakeup } from "../../lib/chat-state";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
 import { AttachmentImage } from "./AttachmentImage";
 import { AttachmentChip } from "./AttachmentChip";
+import { ModelControls } from "./ModelControls";
 import { ReasoningControls } from "./ReasoningControls";
 
 /**
@@ -106,6 +107,10 @@ function formatWakeTime(iso: string): string {
 interface ComposerProps {
   reasoning: ReasoningState;
   onReasoningChange: (next: ReasoningState) => void;
+  /** null until the session and server config have loaded. */
+  model: ModelChoice | null;
+  backends: string[];
+  onModelChange: (next: ModelChoice) => void;
   wakeup: Wakeup | null;
   onCancelWakeup: () => void;
   waits: EventWait[];
@@ -117,14 +122,17 @@ interface ComposerProps {
  *
  * Built on ComposerPrimitive (form submission, Enter-to-send, focus
  * management, paste-to-attach all come from the primitive); this file owns
- * only the layout: wake-up, waits and queued messages → attachments strip → input
- * → attach + reasoning controls / stop + send. Sending works mid-run too:
- * the message queues and the agent sees it at its next step. The frame's
- * look is `.chat-composer` in index.css.
+ * only the layout: wake-up, waits and queued messages → attachments strip →
+ * input → attach + reasoning and model controls / stop + send. Sending works
+ * mid-run too: the message queues and the agent sees it at its next step.
+ * The frame's look is `.chat-composer` in index.css.
  */
 export function Composer({
   reasoning,
   onReasoningChange,
+  model,
+  backends,
+  onModelChange,
   wakeup,
   onCancelWakeup,
   waits,
@@ -166,6 +174,15 @@ export function Composer({
         <div className="ml-2">
           <ReasoningControls value={reasoning} onChange={onReasoningChange} />
         </div>
+        {model && (
+          <div className="ml-3">
+            <ModelControls
+              value={model}
+              backends={backends}
+              onChange={onModelChange}
+            />
+          </div>
+        )}
         <div className="flex-1" />
         <div className="flex items-center gap-2">
           <AuiIf condition={(s) => s.thread.isRunning}>

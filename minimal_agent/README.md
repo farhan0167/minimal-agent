@@ -155,7 +155,7 @@ Sessions are persisted to disk automatically. To pick up where you left off:
 session = await agent.load_session("20260408-143022-a1b2")  # id from a previous create_session()
 ```
 
-The agent rebuilds the system prompt fresh against the session's persisted workspace (rebuild, don't restore — nothing stale is replayed) and raises `SessionConfigMismatchError` if the session was created with a different model, backend, or workspace.
+The agent rebuilds the system prompt fresh against the session's persisted workspace (rebuild, don't restore — nothing stale is replayed) and raises `SessionConfigMismatchError` if the session was created for a different workspace or Context class. A session on another model resumes: the model is the session's own (`session.set_model(backend=..., model=...)`), and you run it with `agent.run(context, llm=...)`.
 
 ### Messages mid-run and stopping
 
@@ -1006,6 +1006,6 @@ A projection that **synthesizes** messages (a summary, an elided tool result —
 
 #### Resuming
 
-The Context class is persisted in `session.json` and validated on resume, exactly like the model and backend. Loading a `WindowedContext` session with a plain `Context` raises `SessionConfigMismatchError` — otherwise you'd silently ship the entire transcript to the model (a context blowout and a cost spike), and the reverse would silently truncate history you believe is live.
+The Context class is persisted in `session.json` and validated on resume. Loading a `WindowedContext` session with a plain `Context` raises `SessionConfigMismatchError` — otherwise you'd silently ship the entire transcript to the model (a context blowout and a cost spike), and the reverse would silently truncate history you believe is live.
 
 The check compares the class's import path, so it catches a *swap*, not an *edit*: renaming or moving your Context class orphans its existing sessions (loudly), and changing the body of `project()` in place is invisible to it.

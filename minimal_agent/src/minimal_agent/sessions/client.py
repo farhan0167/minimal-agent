@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ..agent import Agent
+from ..config import Backend
+from ..llm import BackendUnavailableError, LLMRegistry
 from ..llm.types import ContentPart, Message, ReasoningEffort
 from ..tools import PermissionRequest
 from .approvals import ApprovalNotFoundError, awaiting_approval
@@ -37,14 +39,23 @@ class SessionClient:
     another runs the agents. Methods that act on a session take its id, the
     same id the HTTP routes and agent.load_session() use, and raise
     SessionNotFoundError for an id no registered agent owns.
+
+    llms, when given, is what send() checks a chosen backend against: pass
+    the worker's, so a backend it can't build is refused when it is sent.
     """
 
     def __init__(
-        self, agents: dict[str, Agent], inbox: Inbox, feed: SessionFeed
+        self,
+        agents: dict[str, Agent],
+        inbox: Inbox,
+        feed: SessionFeed,
+        *,
+        llms: LLMRegistry | None = None,
     ) -> None:
         self.agents = agents
         self.inbox = inbox
         self.feed = feed
+        self.llms = llms
 
     async def create(self, agent_name: str | None = None) -> str:
         """Start a session on the named agent and return its id. The name can
@@ -60,11 +71,24 @@ class SessionClient:
         dedupe_key: str | None = None,
         reasoning: bool = True,
         effort: ReasoningEffort | None = None,
+        backend: Backend | None = None,
+        model: str | None = None,
     ) -> str:
         """A message from a person. If the agent is working, it sees the
         message once its current tool calls finish. reasoning and effort
         apply to the run this message starts, and are ignored when it
-        joins a run already going."""
+        joins a run already going.
+
+        backend and model, given together, become the session's model:
+        from the run this message starts, or from the next run when it
+        joins one already going. Raises BackendUnavailableError for a
+        backend llms can't build."""
+        if (
+            backend is not None
+            and self.llms is not None
+            and backend not in self.llms.backends()
+        ):
+            raise BackendUnavailableError(f"Backend {backend.value!r} is not available")
         return await self._put(
             session_id,
             InboxKind.USER,
@@ -72,6 +96,8 @@ class SessionClient:
             dedupe_key,
             reasoning=reasoning,
             effort=effort,
+            backend=backend,
+            model=model,
         )
 
     async def notify(
@@ -228,6 +254,8 @@ class SessionClient:
         run_at: datetime | None = None,
         reasoning: bool = True,
         effort: ReasoningEffort | None = None,
+        backend: Backend | None = None,
+        model: str | None = None,
     ) -> str:
         find_owner(self.agents, session_id)
         item = InboxItem(
@@ -238,6 +266,8 @@ class SessionClient:
             dedupe_key=dedupe_key,
             reasoning=reasoning,
             effort=effort,
+            backend=backend,
+            model=model,
         )
         item_id, stored = await self.inbox.put(item)
         if stored:

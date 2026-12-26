@@ -1,4 +1,9 @@
-import { useId, type ReactNode, type SelectHTMLAttributes } from "react";
+import {
+  useId,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+} from "react";
 import { ChevronDown } from "lucide-react";
 import { Text } from "./Text";
 
@@ -136,6 +141,47 @@ export function Select({
         />
       </div>
       {hint && <Text variant="caption">{hint}</Text>}
+    </div>
+  );
+}
+
+/**
+ * A text box sized like Select's `toolbar` variant, for a value typed in a
+ * toolbar beside its dropdowns: no ground until hovered or focused.
+ */
+const TOOLBAR_INPUT =
+  "w-40 px-2.5 py-1 text-xs font-ui text-app-fg rounded-ctl transition-app " +
+  "bg-transparent hover:bg-app-hover focus:bg-app-hover " +
+  "placeholder:text-app-fg-muted " +
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-app-ring " +
+  "disabled:opacity-50 disabled:cursor-not-allowed";
+
+interface ToolbarInputProps extends InputHTMLAttributes<HTMLInputElement> {
+  label?: ReactNode;
+  /** Layout only. */
+  wrapperClassName?: string;
+}
+
+export function ToolbarInput({
+  label,
+  wrapperClassName = "",
+  className = "",
+  ...rest
+}: ToolbarInputProps) {
+  const id = useId();
+  return (
+    <div className={["flex items-center gap-1.5", wrapperClassName].filter(Boolean).join(" ")}>
+      {label && (
+        <Text variant="label" as="label" muted htmlFor={id}>
+          {label}
+        </Text>
+      )}
+      <input
+        id={id}
+        type="text"
+        className={[TOOLBAR_INPUT, className].filter(Boolean).join(" ")}
+        {...rest}
+      />
     </div>
   );
 }

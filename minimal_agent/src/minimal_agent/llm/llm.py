@@ -26,6 +26,7 @@ Escape hatch to the raw SDK client for features we haven't surfaced:
     await llm.raw.chat.completions.create(...)
 """
 
+import copy
 import json
 from typing import (
     Any,
@@ -135,6 +136,16 @@ class LLM:
     @property
     def raw(self) -> AsyncOpenAI:
         return self._client
+
+    def with_model(self, model: str) -> "LLM":
+        """Return this client for another model of the same backend.
+
+        Cheap: shares the underlying AsyncOpenAI client and keeps the
+        reasoning config.
+        """
+        clone = copy.copy(self)
+        clone.model = model
+        return clone
 
     def construct_with_reasoning(self, reasoning_config: ReasoningConfig) -> "LLM":
         """Return this client configured to request/read reasoning traces.

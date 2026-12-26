@@ -3,8 +3,9 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from ..config import Backend
 from ..llm.types import ReasoningEffort
 from ..sessions import PendingItem
 
@@ -56,6 +57,22 @@ class SendMessageRequest(BaseModel):
         description="Send the same key twice and the message is queued once; "
         "the repeat returns the first item_id.",
     )
+    backend: Backend | None = Field(
+        default=None,
+        description="With model: switch the session to this backend, one of "
+        "GET /config's backends. Applies from the run this message starts, "
+        "or from the next run when it joins one already going.",
+    )
+    model: str | None = Field(
+        default=None,
+        description="With backend: the model to switch the session to.",
+    )
+
+    @model_validator(mode="after")
+    def _backend_with_model(self) -> "SendMessageRequest":
+        if (self.backend is None) != (self.model is None):
+            raise ValueError("backend and model go together")
+        return self
 
 
 # --- Responses ---
@@ -80,6 +97,10 @@ class ConfigResponse(BaseModel):
     default_agent: str | None = Field(
         default=None,
         description="Set when exactly one agent is registered.",
+    )
+    backends: list[str] = Field(
+        description="Backends a session can switch to: the agents' own, and "
+        "any other with an API key in the server's environment.",
     )
 
 
