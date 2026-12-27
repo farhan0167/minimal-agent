@@ -11,7 +11,7 @@ from ...sessions import (
     SessionNotFoundError,
     UnknownAgentError,
 )
-from ...sessions.owners import load_agent_name, resolve_agent
+from ...sessions.owners import resolve_agent
 from ..deps import get_client, get_llms, get_manager, get_session_defaults
 from ..schemas import CreateSessionRequest, SessionListResponse, SessionResponse
 from ..service import session_default
@@ -20,13 +20,10 @@ from ..session_defaults import SessionDefaults
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 
-def _agent_name_or_none(manager: SessionManager, session_id: str) -> str | None:
-    """Sessions written by other consumers of the store have no sidecar —
-    list/get views tolerate that instead of failing the whole response."""
-    try:
-        return load_agent_name(manager, session_id)
-    except FileNotFoundError:
-        return None
+async def _agent_name(manager: SessionManager, session_id: str) -> str | None:
+    """None for a session created outside the client, which has no
+    registered agent: list/get views show it instead of failing."""
+    return await manager.storage.read_agent_name(session_id)
 
 
 def _session_response(session: SessionMeta, agent: str | None) -> SessionResponse:
@@ -70,7 +67,8 @@ async def create_session_route(
         # e.g. the agent was constructed without a workspace_root.
         raise HTTPException(status_code=422, detail=str(e)) from e
     return _session_response(
-        manager.read_meta(session_id), agent=load_agent_name(manager, session_id)
+        await manager.read_meta(session_id),
+        agent=await _agent_name(manager, session_id),
     )
 
 
@@ -78,8 +76,8 @@ async def create_session_route(
 async def list_sessions_route(manager: SessionManager = Depends(get_manager)):
     return SessionListResponse(
         sessions=[
-            _session_response(meta, agent=_agent_name_or_none(manager, meta.session_id))
-            for meta in manager.list_sessions()
+            _session_response(meta, agent=await _agent_name(manager, meta.session_id))
+            for meta in await manager.list_sessions()
         ]
     )
 
@@ -90,10 +88,10 @@ async def get_session_route(
     manager: SessionManager = Depends(get_manager),
 ):
     try:
-        meta = manager.read_meta(session_id)
-    except FileNotFoundError as e:
+        meta = await manager.read_meta(session_id)
+    except SessionNotFoundError as e:
         raise HTTPException(status_code=404, detail="Session not found") from e
-    return _session_response(meta, agent=_agent_name_or_none(manager, session_id))
+    return _session_response(meta, agent=await _agent_name(manager, session_id))
 
 
 @router.delete("/{session_id}", status_code=204)

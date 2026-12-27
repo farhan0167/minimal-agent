@@ -76,7 +76,7 @@ async def _pick_session(agent: Agent) -> Session | None:
     they always carry the agent's identity (system prompt, settings,
     persisted workspace).
     """
-    sessions = agent.sessions.list_sessions()
+    sessions = await agent.session_manager.list_sessions()
 
     if not sessions:
         render.print_info("Starting new session.")

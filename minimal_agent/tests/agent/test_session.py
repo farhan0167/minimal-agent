@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from minimal_agent.agent import SessionNotFoundError
 from minimal_agent.agent.context import Context, _merge_into_user
 from minimal_agent.agent.session import SessionConfigMismatchError, SessionManager
 from minimal_agent.context_sources import GitStatusSource
@@ -13,11 +14,11 @@ _MODEL = "gpt-4o-mini"
 _BACKEND = "openai"
 
 
-def _create(tmp_path, **overrides):
+async def _create(tmp_path, **overrides):
     """Helper to create a session with default model/backend."""
     defaults = dict(model=_MODEL, backend=_BACKEND)
     defaults.update(overrides)
-    return SessionManager(base_dir=tmp_path).create_session(**defaults)
+    return await SessionManager(base_dir=tmp_path).create_session(**defaults)
 
 
 def _open_run(session, system_prompt=None) -> None:
@@ -44,8 +45,8 @@ def _close_run(session, calls=1) -> None:
     )
 
 
-def _load(session_id, tmp_path, **kwargs):
-    return SessionManager(base_dir=tmp_path).load_session(session_id, **kwargs)
+async def _load(session_id, tmp_path, **kwargs):
+    return await SessionManager(base_dir=tmp_path).load_session(session_id, **kwargs)
 
 
 def _report_usage(session, usage: Usage) -> None:
@@ -55,8 +56,8 @@ def _report_usage(session, usage: Usage) -> None:
     )
 
 
-def test_create_makes_directory_and_files(tmp_path):
-    session = _create(tmp_path, behavior_prompt="sys")
+async def test_create_makes_directory_and_files(tmp_path):
+    session = await _create(tmp_path, behavior_prompt="sys")
 
     session_dir = tmp_path / session.session_id
     assert session_dir.is_dir()
@@ -69,8 +70,8 @@ def test_create_makes_directory_and_files(tmp_path):
     assert meta["usage"] is None
 
 
-def test_add_message_writes_to_jsonl(tmp_path):
-    session = _create(tmp_path, behavior_prompt="sys")
+async def test_add_message_writes_to_jsonl(tmp_path):
+    session = await _create(tmp_path, behavior_prompt="sys")
     session.context.add(Message(role=Role.USER, content="hello"))
 
     messages_path = tmp_path / session.session_id / "messages.jsonl"
@@ -79,53 +80,53 @@ def test_add_message_writes_to_jsonl(tmp_path):
     assert Message.model_validate_json(lines[0]).content == "hello"
 
 
-def test_load_recovers_messages(tmp_path):
-    session = _create(tmp_path, behavior_prompt="sys")
+async def test_load_recovers_messages(tmp_path):
+    session = await _create(tmp_path, behavior_prompt="sys")
     session.context.add(Message(role=Role.USER, content="q"))
     session.context.add(Message(role=Role.ASSISTANT, content="a"))
     sid = session.session_id
 
-    loaded = _load(sid, tmp_path, behavior_prompt="sys")
+    loaded = await _load(sid, tmp_path, behavior_prompt="sys")
 
     assert len(loaded.context.store) == 2
     assert loaded.context.store.messages[0].content == "q"
     assert loaded.context.store.messages[1].content == "a"
 
 
-def test_load_uses_provided_system_prompt(tmp_path):
-    session = _create(tmp_path, behavior_prompt="original")
+async def test_load_uses_provided_system_prompt(tmp_path):
+    session = await _create(tmp_path, behavior_prompt="original")
     session.context.add(Message(role=Role.USER, content="hi"))
     sid = session.session_id
 
-    loaded = _load(sid, tmp_path, behavior_prompt="updated")
+    loaded = await _load(sid, tmp_path, behavior_prompt="updated")
     msgs = loaded.context.get_messages()
 
     assert msgs[0].role == Role.SYSTEM
     assert msgs[0].content == "updated"
 
 
-def test_load_preserves_model_and_backend(tmp_path):
-    session = _create(tmp_path)
+async def test_load_preserves_model_and_backend(tmp_path):
+    session = await _create(tmp_path)
     sid = session.session_id
 
-    loaded = _load(sid, tmp_path)
+    loaded = await _load(sid, tmp_path)
     assert loaded.model == _MODEL
     assert loaded.backend == _BACKEND
 
 
-def test_set_model_saves_the_choice(tmp_path):
-    session = _create(tmp_path)
+async def test_set_model_saves_the_choice(tmp_path):
+    session = await _create(tmp_path)
 
     session.set_model(backend="openrouter", model="qwen/qwen3-coder")
 
-    loaded = _load(session.session_id, tmp_path)
+    loaded = await _load(session.session_id, tmp_path)
     assert loaded.backend == "openrouter"
     assert loaded.model == "qwen/qwen3-coder"
 
 
-def test_set_model_to_the_same_choice_leaves_session_json_alone(tmp_path):
-    session = _create(tmp_path)
-    meta_path = session.session_dir / "session.json"
+async def test_set_model_to_the_same_choice_leaves_session_json_alone(tmp_path):
+    session = await _create(tmp_path)
+    meta_path = tmp_path / session.session_id / "session.json"
     before = meta_path.read_text()
 
     session.set_model(backend=session.backend, model=session.model)
@@ -133,9 +134,9 @@ def test_set_model_to_the_same_choice_leaves_session_json_alone(tmp_path):
     assert meta_path.read_text() == before
 
 
-def test_usage_accumulates_from_call_response_events(tmp_path):
+async def test_usage_accumulates_from_call_response_events(tmp_path):
     """Accounting is a sink: call.response usage lands in session.json."""
-    session = _create(tmp_path)
+    session = await _create(tmp_path)
 
     u1 = Usage(prompt_tokens=100, completion_tokens=50, total_tokens=150)
     _report_usage(session, u1)
@@ -154,8 +155,8 @@ def test_usage_accumulates_from_call_response_events(tmp_path):
     assert meta["usage"]["prompt_tokens"] == 300
 
 
-def test_usage_updates_timestamp(tmp_path):
-    session = _create(tmp_path)
+async def test_usage_updates_timestamp(tmp_path):
+    session = await _create(tmp_path)
     original_updated = session.updated_at
 
     _report_usage(
@@ -165,14 +166,14 @@ def test_usage_updates_timestamp(tmp_path):
     assert session.updated_at >= original_updated
 
 
-def test_list_sessions_sorted_by_updated_at(tmp_path):
-    s1 = _create(tmp_path)
+async def test_list_sessions_sorted_by_updated_at(tmp_path):
+    s1 = await _create(tmp_path)
     _report_usage(s1, Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2))
 
-    s2 = _create(tmp_path)
+    s2 = await _create(tmp_path)
     _report_usage(s2, Usage(prompt_tokens=1, completion_tokens=1, total_tokens=2))
 
-    sessions = SessionManager(base_dir=tmp_path).list_sessions()
+    sessions = await SessionManager(base_dir=tmp_path).list_sessions()
 
     assert len(sessions) == 2
     # Most recently updated first
@@ -180,11 +181,11 @@ def test_list_sessions_sorted_by_updated_at(tmp_path):
     assert sessions[1].session_id == s1.session_id
 
 
-def test_read_meta_returns_metadata(tmp_path):
-    session = _create(tmp_path, workspace_root="/some/workspace")
+async def test_read_meta_returns_metadata(tmp_path):
+    session = await _create(tmp_path, workspace_root="/some/workspace")
     sid = session.session_id
 
-    meta = SessionManager(base_dir=tmp_path).read_meta(sid)
+    meta = await SessionManager(base_dir=tmp_path).read_meta(sid)
 
     assert meta.session_id == sid
     assert meta.model == _MODEL
@@ -192,26 +193,26 @@ def test_read_meta_returns_metadata(tmp_path):
     assert meta.workspace_root == "/some/workspace"
 
 
-def test_read_meta_does_not_touch_messages(tmp_path):
+async def test_read_meta_does_not_touch_messages(tmp_path):
     """read_meta reads only session.json — a corrupt JSONL is irrelevant."""
-    session = _create(tmp_path)
+    session = await _create(tmp_path)
     sid = session.session_id
     (tmp_path / sid / "messages.jsonl").write_text("not json at all\n")
 
-    meta = SessionManager(base_dir=tmp_path).read_meta(sid)
+    meta = await SessionManager(base_dir=tmp_path).read_meta(sid)
     assert meta.session_id == sid
 
 
-def test_read_meta_missing_session_raises(tmp_path):
-    with pytest.raises(FileNotFoundError):
-        SessionManager(base_dir=tmp_path).read_meta("no-such-session")
+async def test_read_meta_missing_session_raises(tmp_path):
+    with pytest.raises(SessionNotFoundError):
+        await SessionManager(base_dir=tmp_path).read_meta("no-such-session")
 
 
-def test_workspace_root_property(tmp_path):
-    session = _create(tmp_path, workspace_root="/some/workspace")
+async def test_workspace_root_property(tmp_path):
+    session = await _create(tmp_path, workspace_root="/some/workspace")
     assert session.workspace_root == "/some/workspace"
 
-    bare = _create(tmp_path)
+    bare = await _create(tmp_path)
     assert bare.workspace_root is None
 
 
@@ -228,7 +229,7 @@ class _RunSource:
 async def test_create_forwards_live_sources_to_context(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
-    session = _create(
+    session = await _create(
         tmp_path,
         workspace_root=str(ws),
         context_sources=[_RunSource()],
@@ -244,11 +245,11 @@ async def test_create_forwards_live_sources_to_context(tmp_path):
 async def test_load_reattaches_live_sources_with_persisted_root(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
-    session = _create(tmp_path, workspace_root=str(ws))
+    session = await _create(tmp_path, workspace_root=str(ws))
     session.context.add(Message(role=Role.USER, content="hi"))
     sid = session.session_id
 
-    loaded = _load(sid, tmp_path, context_sources=[_RunSource()])
+    loaded = await _load(sid, tmp_path, context_sources=[_RunSource()])
     msgs = await loaded.context.assemble()
 
     # load() appends an interrupted-response marker after the unanswered
@@ -261,23 +262,23 @@ async def test_load_without_persisted_root_degrades_silently(tmp_path):
     """A legacy session (no persisted workspace_root) still gathers — the env
     always exists — but hands sources workspace_root=None, and every built-in
     bows out with None rather than injecting a block about nowhere."""
-    session = _create(tmp_path)  # legacy: no workspace_root
+    session = await _create(tmp_path)  # legacy: no workspace_root
     session.context.add(Message(role=Role.USER, content="hi"))
     sid = session.session_id
 
-    loaded = _load(sid, tmp_path, context_sources=[GitStatusSource()])
+    loaded = await _load(sid, tmp_path, context_sources=[GitStatusSource()])
     msgs = await loaded.context.assemble()
 
     assert msgs == loaded.context.get_messages()
 
 
-def test_list_sessions_empty_dir(tmp_path):
-    sessions = SessionManager(base_dir=tmp_path).list_sessions()
+async def test_list_sessions_empty_dir(tmp_path):
+    sessions = await SessionManager(base_dir=tmp_path).list_sessions()
     assert sessions == []
 
 
-def test_list_sessions_nonexistent_dir(tmp_path):
-    sessions = SessionManager(base_dir=tmp_path / "nope").list_sessions()
+async def test_list_sessions_nonexistent_dir(tmp_path):
+    sessions = await SessionManager(base_dir=tmp_path / "nope").list_sessions()
     assert sessions == []
 
 
@@ -315,7 +316,7 @@ def _blob_text(session_dir, ref: str) -> str:
 async def test_create_emits_session_created_and_assemble_writes_artifacts(
     tmp_path,
 ):
-    session = _create(tmp_path, behavior_prompt="you are helpful")
+    session = await _create(tmp_path, behavior_prompt="you are helpful")
     session_dir = tmp_path / session.session_id
 
     assert _events(session_dir)[0]["type"] == "session.created"
@@ -332,12 +333,12 @@ async def test_create_emits_session_created_and_assemble_writes_artifacts(
     assert _blob_text(session_dir, run_open["system_prompt"]) == "you are helpful"
 
 
-def test_load_emits_session_loaded_with_count_and_healing(tmp_path):
-    session = _create(tmp_path, behavior_prompt="sys")
+async def test_load_emits_session_loaded_with_count_and_healing(tmp_path):
+    session = await _create(tmp_path, behavior_prompt="sys")
     session.context.add(Message(role=Role.USER, content="unanswered"))
     sid = session.session_id
 
-    loaded = _load(sid, tmp_path, behavior_prompt="sys")
+    loaded = await _load(sid, tmp_path, behavior_prompt="sys")
 
     evt = next(e for e in _events(tmp_path / sid) if e["type"] == "session.loaded")
     # The trailing unanswered user message was healed at load — and the
@@ -350,7 +351,7 @@ def test_load_emits_session_loaded_with_count_and_healing(tmp_path):
 async def test_resume_with_edited_prompt_flips_system_prompt_ref(tmp_path):
     """'The agent changed between runs' is a one-line-per-run scan of
     runs.jsonl — the fingerprint now lives at run granularity."""
-    session = _create(tmp_path, behavior_prompt="prompt v1")
+    session = await _create(tmp_path, behavior_prompt="prompt v1")
     _open_run(session)
     session.context.add(Message(role=Role.USER, content="hi"))
     await session.context.assemble()
@@ -358,7 +359,7 @@ async def test_resume_with_edited_prompt_flips_system_prompt_ref(tmp_path):
     session.context.add(Message(role=Role.ASSISTANT, content="hello"))
     sid = session.session_id
 
-    loaded = _load(sid, tmp_path, behavior_prompt="prompt v2")
+    loaded = await _load(sid, tmp_path, behavior_prompt="prompt v2")
     _open_run(loaded)
     loaded.context.add(Message(role=Role.USER, content="again"))
     await loaded.context.assemble()
@@ -418,7 +419,7 @@ def _reconstruct_from_disk(session_dir, call_id: str) -> list[Message]:
 async def test_audit_record_reconstructs_byte_exactly_from_disk(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
-    session = _create(
+    session = await _create(
         tmp_path,
         behavior_prompt="sys",
         workspace_root=str(ws),
@@ -442,33 +443,33 @@ class _SubContext(Context):
     pass
 
 
-def test_meta_round_trips_context_cls(tmp_path):
-    session = _create(tmp_path, context_cls=_SubContext)
+async def test_meta_round_trips_context_cls(tmp_path):
+    session = await _create(tmp_path, context_cls=_SubContext)
 
-    meta = SessionManager(base_dir=tmp_path).read_meta(session.session_id)
+    meta = await SessionManager(base_dir=tmp_path).read_meta(session.session_id)
 
-    on_disk = json.loads((session.session_dir / "session.json").read_text())
+    on_disk = json.loads((tmp_path / session.session_id / "session.json").read_text())
     expected = f"{_SubContext.__module__}.{_SubContext.__qualname__}"
     assert on_disk["context_cls"] == expected
     assert meta.context_cls == expected
 
 
-def test_default_context_cls_stamps_a_real_class_name(tmp_path):
+async def test_default_context_cls_stamps_a_real_class_name(tmp_path):
     """The default has one spelling — never None, never a sentinel."""
-    session = _create(tmp_path)
+    session = await _create(tmp_path)
 
-    on_disk = json.loads((session.session_dir / "session.json").read_text())
+    on_disk = json.loads((tmp_path / session.session_id / "session.json").read_text())
     assert on_disk["context_cls"] == "minimal_agent.agent.context.Context"
 
 
-def test_load_session_rejects_a_different_context_cls(tmp_path):
+async def test_load_session_rejects_a_different_context_cls(tmp_path):
     manager = SessionManager(base_dir=tmp_path)
-    created = manager.create_session(
+    created = await manager.create_session(
         model=_MODEL, backend=_BACKEND, context_cls=_SubContext
     )
 
     with pytest.raises(SessionConfigMismatchError) as exc:
-        manager.load_session(created.session_id)
+        await manager.load_session(created.session_id)
 
     msg = str(exc.value)
     assert "_SubContext" in msg and "minimal_agent.agent.context.Context" in msg
@@ -486,13 +487,13 @@ def _dir_snapshot(session_dir):
     }
 
 
-def test_read_messages_returns_the_stored_transcript(tmp_path):
+async def test_read_messages_returns_the_stored_transcript(tmp_path):
     manager = SessionManager(base_dir=tmp_path)
-    session = manager.create_session(model=_MODEL, backend=_BACKEND)
+    session = await manager.create_session(model=_MODEL, backend=_BACKEND)
     session.context.add(Message(role=Role.USER, content="hi"))
     session.context.add(Message(role=Role.ASSISTANT, content="hello"))
 
-    messages = manager.read_messages(session.session_id)
+    messages = await manager.read_messages(session.session_id)
 
     assert [(m.role, m.content) for m in messages] == [
         (Role.USER, "hi"),
@@ -501,95 +502,97 @@ def test_read_messages_returns_the_stored_transcript(tmp_path):
     assert messages == session.context.store.messages
 
 
-def test_read_messages_missing_session_raises(tmp_path):
-    with pytest.raises(FileNotFoundError):
-        SessionManager(base_dir=tmp_path).read_messages("nope")
+async def test_read_messages_missing_session_raises(tmp_path):
+    with pytest.raises(SessionNotFoundError):
+        await SessionManager(base_dir=tmp_path).read_messages("nope")
 
 
-def test_read_messages_on_a_session_with_nothing_appended_is_empty(tmp_path):
+async def test_read_messages_on_a_session_with_nothing_appended_is_empty(tmp_path):
     """A created-but-unused session has no messages.jsonl yet — that is an
     empty transcript, not a missing session."""
     manager = SessionManager(base_dir=tmp_path)
-    session = manager.create_session(model=_MODEL, backend=_BACKEND)
+    session = await manager.create_session(model=_MODEL, backend=_BACKEND)
 
-    assert not (session.session_dir / "messages.jsonl").exists()
-    assert manager.read_messages(session.session_id) == []
+    assert not (tmp_path / session.session_id / "messages.jsonl").exists()
+    assert await manager.read_messages(session.session_id) == []
 
 
-def test_read_messages_ignores_context_cls(tmp_path):
+async def test_read_messages_ignores_context_cls(tmp_path):
     """Inspection requires no identity: a session recorded under a custom
     Context reads back without that class, and without a mismatch error."""
     manager = SessionManager(base_dir=tmp_path)
-    session = manager.create_session(
+    session = await manager.create_session(
         model=_MODEL, backend=_BACKEND, context_cls=_SubContext
     )
     session.context.add(Message(role=Role.USER, content="hi"))
     session.context.add(Message(role=Role.ASSISTANT, content="hello"))
 
-    messages = manager.read_messages(session.session_id)
+    messages = await manager.read_messages(session.session_id)
     assert [m.content for m in messages] == ["hi", "hello"]
 
 
-def test_read_messages_does_not_write(tmp_path):
+async def test_read_messages_does_not_write(tmp_path):
     """Inspection never writes: no events, no synthetic appends, no new files."""
     manager = SessionManager(base_dir=tmp_path)
-    session = manager.create_session(model=_MODEL, backend=_BACKEND)
+    session = await manager.create_session(model=_MODEL, backend=_BACKEND)
     session.context.add(Message(role=Role.USER, content="hi"))
     session.context.add(Message(role=Role.ASSISTANT, content="hello"))
 
-    before = _dir_snapshot(session.session_dir)
+    before = _dir_snapshot(tmp_path / session.session_id)
     for _ in range(3):
-        manager.read_messages(session.session_id)
+        await manager.read_messages(session.session_id)
 
-    assert _dir_snapshot(session.session_dir) == before
+    assert _dir_snapshot(tmp_path / session.session_id) == before
 
 
-def test_read_messages_does_not_heal_a_run_in_progress(tmp_path):
+async def test_read_messages_does_not_heal_a_run_in_progress(tmp_path):
     """Mid-run the transcript ends with a user message or a tool call still
     running. A reader must see that as it is, not as a crash repaired; the
     worker heals for real when it resumes a session."""
     manager = SessionManager(base_dir=tmp_path)
-    session = manager.create_session(model=_MODEL, backend=_BACKEND)
+    session = await manager.create_session(model=_MODEL, backend=_BACKEND)
     session.context.add(Message(role=Role.USER, content="hi"))
-    assert [m.role for m in manager.read_messages(session.session_id)] == [Role.USER]
+    assert [m.role for m in await manager.read_messages(session.session_id)] == [
+        Role.USER
+    ]
 
     call = ToolCall(id="call_1", name="bash", arguments={})
     session.context.add(Message(role=Role.ASSISTANT, tool_calls=[call]))
-    messages = manager.read_messages(session.session_id)
+    messages = await manager.read_messages(session.session_id)
 
     assert [m.role for m in messages] == [Role.USER, Role.ASSISTANT]
     assert messages[-1].tool_calls == [call]
 
 
-def test_read_messages_raises_on_mid_file_corruption(tmp_path):
+async def test_read_messages_raises_on_mid_file_corruption(tmp_path):
     """Crash-artifact handling matches from_file(): the loud cases stay loud."""
     manager = SessionManager(base_dir=tmp_path)
-    session = manager.create_session(model=_MODEL, backend=_BACKEND)
+    session = await manager.create_session(model=_MODEL, backend=_BACKEND)
     session.context.add(Message(role=Role.USER, content="hi"))
     session.context.add(Message(role=Role.ASSISTANT, content="hello"))
 
-    path = session.session_dir / "messages.jsonl"
+    path = tmp_path / session.session_id / "messages.jsonl"
     lines = path.read_text().splitlines()
     path.write_text("{not json\n" + "\n".join(lines) + "\n")
 
     with pytest.raises(ValueError):
-        manager.read_messages(session.session_id)
+        await manager.read_messages(session.session_id)
 
 
-def test_list_sessions_skips_unreadable_meta_but_read_meta_stays_loud(tmp_path):
+async def test_list_sessions_skips_unreadable_meta_but_read_meta_stays_loud(tmp_path):
     manager = SessionManager(base_dir=tmp_path)
-    good = manager.create_session(model=_MODEL, backend=_BACKEND)
+    good = await manager.create_session(model=_MODEL, backend=_BACKEND)
 
     # A pre-spec session directory: valid JSON, no context_cls key.
     stale_dir = tmp_path / "stale"
     stale_dir.mkdir()
-    stale = json.loads((good.session_dir / "session.json").read_text())
+    stale = json.loads((tmp_path / good.session_id / "session.json").read_text())
     del stale["context_cls"]
     stale["session_id"] = "stale"
     (stale_dir / "session.json").write_text(json.dumps(stale))
 
-    listed = [s.session_id for s in manager.list_sessions()]
+    listed = [s.session_id for s in await manager.list_sessions()]
     assert listed == [good.session_id]
 
     with pytest.raises(KeyError):
-        manager.read_meta("stale")
+        await manager.read_meta("stale")

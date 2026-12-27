@@ -137,7 +137,8 @@ class SessionView:
     def state_dir(self) -> Path:
         """Per-session user land — where the agent remembers.
 
-        Recorded sessions: `<session_dir>/state/`, created on first access
+        Recorded sessions: the folder the Storage gives the scope
+        (FileStorage: `<session folder>/state/`), created on first access
         and re-attached by `load_session()`, so a note written in run 1 is
         readable in run 40. Bare contexts: a lazily created tempdir —
         scratch, evaporates, byte-identical behavior otherwise.

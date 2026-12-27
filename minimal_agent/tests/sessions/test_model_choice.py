@@ -79,7 +79,7 @@ async def test_a_message_that_chooses_a_model_runs_on_it(make_setup):
 
     assert own.sent == []
     assert len(chosen.sent) == 1
-    meta = agent.session_manager.read_meta(sid)
+    meta = await agent.session_manager.read_meta(sid)
     assert (meta.backend, meta.model) == ("openrouter", "qwen")
 
 
@@ -125,7 +125,7 @@ async def test_a_choice_made_mid_run_applies_from_the_next_run(make_setup):
 
     assert len(own.sent) == 2
     assert chosen.sent == []
-    assert agent.session_manager.read_meta(sid).model == "qwen"
+    assert (await agent.session_manager.read_meta(sid)).model == "qwen"
 
     await client.send(sid, "and now?")
     await worker.run_until_idle()
@@ -147,7 +147,7 @@ async def test_a_saved_backend_that_is_gone_falls_back_to_the_agents_model(
     await worker.run_until_idle()
 
     assert len(own.sent) == 1
-    meta = agent.session_manager.read_meta(sid)
+    meta = await agent.session_manager.read_meta(sid)
     assert (meta.backend, meta.model) == ("openai", "stub-model")
 
 

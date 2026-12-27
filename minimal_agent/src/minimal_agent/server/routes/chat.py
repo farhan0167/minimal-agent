@@ -24,6 +24,7 @@ from ...sessions import (
     SessionNotFoundError,
 )
 from ...sessions.approvals import approval_data
+from ...sessions.owners import find_owner
 from ..deps import get_client
 from ..schemas import (
     AttachmentContent,
@@ -151,9 +152,10 @@ async def watch_route(
     """Server-sent events, live. Each event's name is its type, its id is
     its seq, and its data is the whole event as JSON."""
     try:
-        events = client.watch(session_id, after=after)
+        await find_owner(client.agents, session_id)
     except SessionNotFoundError as e:
         raise _not_found() from e
+    events = client.watch(session_id, after=after)
     shutdown = anyio.Event()
     return EventSourceResponse(
         _to_sse(events, shutdown), shutdown_event=shutdown, shutdown_grace_period=1

@@ -1,20 +1,21 @@
-"""Which registered agent owns a session, recorded in agent_type.json in the
-session's folder so a later process can load it with the right agent."""
+"""Which registered agent owns a session, saved with the session in its
+Storage so a later process can load it with the right agent."""
 
-import json
-
-from ..agent import Agent, Session, SessionManager
+from ..agent import Agent, Session, SessionNotFoundError, Storage
 from ..agent.wakeup import WakeupFacet
 
-OWNER_FILE = "agent_type.json"
+__all__ = [
+    "SessionNotFoundError",
+    "UnknownAgentError",
+    "create_session",
+    "find_owner",
+    "open_session",
+    "resolve_agent",
+]
 
 
 class UnknownAgentError(LookupError):
     """The requested agent name is not in the registry."""
-
-
-class SessionNotFoundError(LookupError):
-    """No registered agent's sessions folder holds this session."""
 
 
 def resolve_agent(agents: dict[str, Agent], name: str | None) -> tuple[str, Agent]:
@@ -35,18 +36,6 @@ def resolve_agent(agents: dict[str, Agent], name: str | None) -> tuple[str, Agen
         ) from None
 
 
-def save_agent_name(manager: SessionManager, session_id: str, name: str) -> None:
-    owner_file = manager.base_dir / session_id / OWNER_FILE
-    owner_file.write_text(json.dumps({"agent_type": name}))
-
-
-def load_agent_name(manager: SessionManager, session_id: str) -> str:
-    owner_file = manager.base_dir / session_id / OWNER_FILE
-    if not owner_file.exists():
-        raise FileNotFoundError(f"{OWNER_FILE} not found for session {session_id}")
-    return json.loads(owner_file.read_text())["agent_type"]
-
-
 async def create_session(
     agents: dict[str, Agent],
     agent_name: str | None,
@@ -56,15 +45,23 @@ async def create_session(
 ) -> tuple[str, Session]:
     name, agent = resolve_agent(agents, agent_name)
     session = await agent.create_session(backend=backend, model=model)
-    save_agent_name(agent.session_manager, session.session_id, name)
+    storage = agent.session_manager.storage
+    storage.save_agent_name(session.session_id, name)
+    await storage.flush()
     return name, session
 
 
-def find_owner(agents: dict[str, Agent], session_id: str) -> Agent:
-    managers = {id(a.session_manager): a.session_manager for a in agents.values()}
-    for manager in managers.values():
-        if (manager.base_dir / session_id / OWNER_FILE).exists():
-            _, agent = resolve_agent(agents, load_agent_name(manager, session_id))
+async def find_owner(agents: dict[str, Agent], session_id: str) -> Agent:
+    """The registered agent that owns the session. Raises
+    SessionNotFoundError if none does."""
+    storages: dict[int, Storage] = {
+        id(agent.session_manager.storage): agent.session_manager.storage
+        for agent in agents.values()
+    }
+    for storage in storages.values():
+        name = await storage.read_agent_name(session_id)
+        if name is not None:
+            _, agent = resolve_agent(agents, name)
             return agent
     raise SessionNotFoundError(f"No session {session_id!r} for the registered agents")
 
@@ -72,5 +69,5 @@ def find_owner(agents: dict[str, Agent], session_id: str) -> Agent:
 async def open_session(
     agents: dict[str, Agent], session_id: str, *, wakeup: WakeupFacet | None = None
 ) -> tuple[Agent, Session]:
-    agent = find_owner(agents, session_id)
+    agent = await find_owner(agents, session_id)
     return agent, await agent.load_session(session_id, wakeup=wakeup)

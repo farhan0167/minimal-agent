@@ -1,6 +1,5 @@
 """SessionClient: how your code uses agents that a worker runs."""
 
-import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -142,7 +141,7 @@ class SessionClient:
         """Tool calls waiting for the user's permission, oldest first. A
         call stays here until approve() or deny(), even if the agent has
         moved on."""
-        agent = find_owner(self.agents, session_id)
+        agent = await find_owner(self.agents, session_id)
         return await self._awaiting_approval(agent, session_id)
 
     async def approve(self, session_id: str, tool_call_id: str) -> str:
@@ -163,7 +162,7 @@ class SessionClient:
         timeout of a question it asked and its waits for events. Queued
         messages, notifications and remind() reminders stay queued, and
         calls waiting for permission keep waiting."""
-        find_owner(self.agents, session_id)
+        await find_owner(self.agents, session_id)
         await self.inbox.request_stop(session_id)
         await InboxWakeup(self.inbox, self.feed, session_id).cancel_all()
 
@@ -179,20 +178,20 @@ class SessionClient:
     async def pending(self, session_id: str) -> list[PendingItem]:
         """What's waiting for the agent, oldest first, including reminders
         that aren't due yet."""
-        find_owner(self.agents, session_id)
+        await find_owner(self.agents, session_id)
         return [item.to_pending() for item in await self.inbox.pending(session_id)]
 
     async def transcript(self, session_id: str) -> list[Message]:
         """The saved conversation. Only the worker writes to it."""
-        agent = find_owner(self.agents, session_id)
-        return agent.session_manager.read_messages(session_id)
+        agent = await find_owner(self.agents, session_id)
+        return await agent.session_manager.read_messages(session_id)
 
     async def state(self, session_id: str) -> SessionState:
         """The transcript, what's pending, the calls awaiting approval,
         whether the agent is running, and the feed's seq, read together."""
-        agent = find_owner(self.agents, session_id)
+        agent = await find_owner(self.agents, session_id)
         return SessionState(
-            transcript=agent.session_manager.read_messages(session_id),
+            transcript=await agent.session_manager.read_messages(session_id),
             pending=[i.to_pending() for i in await self.inbox.pending(session_id)],
             awaiting_approval=await self._awaiting_approval(agent, session_id),
             running=await self.inbox.is_running(session_id),
@@ -203,17 +202,21 @@ class SessionClient:
         """Delete the session's transcript and everything queued for it.
         Raises SessionBusyError while its agent is running: stop() it and
         wait for run.ended first."""
-        agent = find_owner(self.agents, session_id)
+        agent = await find_owner(self.agents, session_id)
         if await self.inbox.is_running(session_id):
             raise SessionBusyError(f"session {session_id} is running")
         await self.inbox.delete_session(session_id)
-        shutil.rmtree(agent.session_manager.base_dir / session_id)
+        await agent.session_manager.delete_session(session_id)
 
-    def watch(self, session_id: str, *, after: int = 0) -> AsyncIterator[SessionEvent]:
+    async def watch(
+        self, session_id: str, *, after: int = 0
+    ) -> AsyncIterator[SessionEvent]:
         """What the agent does, live. Replays events with seq greater than
-        `after`, then waits for new ones. Never ends on its own."""
-        find_owner(self.agents, session_id)
-        return self.feed.watch(session_id, after=after)
+        `after`, then waits for new ones. Never ends on its own. Raises
+        SessionNotFoundError when the first event is awaited."""
+        await find_owner(self.agents, session_id)
+        async for event in self.feed.watch(session_id, after=after):
+            yield event
 
     def _check_backend(self, backend: Backend | None) -> None:
         if (
@@ -233,7 +236,7 @@ class SessionClient:
             for item in await self.inbox.pending(session_id)
             if item.decision is not None
         }
-        messages = agent.session_manager.read_messages(session_id)
+        messages = await agent.session_manager.read_messages(session_id)
         return [
             request
             for request in awaiting_approval(agent, messages)
@@ -271,7 +274,7 @@ class SessionClient:
         backend: Backend | None = None,
         model: str | None = None,
     ) -> str:
-        find_owner(self.agents, session_id)
+        await find_owner(self.agents, session_id)
         item = InboxItem(
             session_id=session_id,
             kind=kind,

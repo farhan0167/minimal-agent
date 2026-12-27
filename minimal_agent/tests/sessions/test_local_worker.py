@@ -18,7 +18,7 @@ from minimal_agent.sessions import (
 )
 from minimal_agent.sessions import local_worker as local_worker_module
 from minimal_agent.sessions.local_worker import CARRY_ON
-from minimal_agent.sessions.owners import create_session, save_agent_name
+from minimal_agent.sessions.owners import create_session
 
 from .helpers import Call, HoldTool, ScriptedLLM
 
@@ -42,8 +42,8 @@ class Setup:
         )
         return item_id
 
-    def transcript(self, session_id: str) -> list[Message]:
-        return self.agents["default"].session_manager.read_messages(session_id)
+    async def transcript(self, session_id: str) -> list[Message]:
+        return await self.agents["default"].session_manager.read_messages(session_id)
 
     async def wait_for(self, session_id: str, event_type: SessionEventType):
         async def first():
@@ -104,7 +104,7 @@ async def test_a_message_gets_a_reply(make_setup):
 
     await setup.worker.run_until_idle()
 
-    assert [(m.role, m.content) for m in setup.transcript(sid)] == [
+    assert [(m.role, m.content) for m in await setup.transcript(sid)] == [
         (Role.USER, "hi"),
         (Role.ASSISTANT, "Hi there."),
     ]
@@ -133,7 +133,7 @@ async def test_messages_queued_before_a_run_share_one_run(make_setup):
     await setup.worker.run_until_idle()
 
     assert len(setup.llm.sent) == 1
-    assert [m.content for m in setup.transcript(sid)][:2] == ["first", "second"]
+    assert [m.content for m in await setup.transcript(sid)][:2] == ["first", "second"]
 
 
 async def test_a_message_sent_mid_run_joins_at_the_next_step(make_setup):
@@ -150,7 +150,7 @@ async def test_a_message_sent_mid_run_joins_at_the_next_step(make_setup):
 
     assert len(setup.llm.sent) == 2
     assert setup.llm.sent[1][-1].content == "use staging"
-    assert [m.role for m in setup.transcript(sid)] == [
+    assert [m.role for m in await setup.transcript(sid)] == [
         Role.USER,
         Role.ASSISTANT,
         Role.TOOL,
@@ -178,7 +178,7 @@ async def test_stop_ends_the_run_after_the_running_tool(make_setup):
     await asyncio.wait_for(running, timeout=2)
 
     assert len(setup.llm.sent) == 1
-    assert setup.transcript(sid)[-1].role == Role.TOOL
+    assert (await setup.transcript(sid))[-1].role == Role.TOOL
     ended = await setup.wait_for(sid, SessionEventType.RUN_ENDED)
     assert ended.data["status"] == RunEndStatus.STOPPED
     assert not await setup.inbox.has_work(sid)
@@ -208,7 +208,7 @@ async def test_infrastructure_errors_are_retried_then_marked_failed(
     monkeypatch.setattr(LocalWorker, "_back_off", no_wait)
     setup = make_setup([])
     sid = await setup.new_session()
-    save_agent_name(setup.agents["default"].session_manager, sid, "unregistered")
+    setup.agents["default"].session_manager.storage.save_agent_name(sid, "unregistered")
     item_id = await setup.send(sid, "hi")
 
     await setup.worker.run_until_idle()
@@ -230,7 +230,7 @@ async def test_a_dead_workers_undelivered_items_run_after_a_restart(make_setup):
     restarted = setup.reopen()
     await restarted.worker.run_until_idle()
 
-    assert [m.content for m in restarted.transcript(sid)] == ["hi", "Hi there."]
+    assert [m.content for m in await restarted.transcript(sid)] == ["hi", "Hi there."]
 
 
 async def test_a_finished_answer_is_not_repeated_after_a_restart(make_setup):
@@ -249,7 +249,7 @@ async def test_a_finished_answer_is_not_repeated_after_a_restart(make_setup):
     await restarted.worker.run_until_idle()
 
     assert len(setup.llm.sent) == 1
-    assert restarted.transcript(sid)[-1].content == "You're welcome."
+    assert (await restarted.transcript(sid))[-1].content == "You're welcome."
     assert not await restarted.inbox.has_work(sid)
 
 
@@ -265,7 +265,7 @@ async def test_the_background_worker_answers_new_messages(make_setup):
             if event.type == SessionEventType.RUN_ENDED:
                 break
 
-    assert [m.content for m in setup.transcript(sid)] == [
+    assert [m.content for m in await setup.transcript(sid)] == [
         "first",
         "One.",
         "second",
@@ -307,8 +307,8 @@ async def test_max_concurrent_limits_running_sessions(make_setup):
     hold.release.set()
     await asyncio.wait_for(running, timeout=2)
 
-    assert setup.transcript(first)[-1].content == "done"
-    assert setup.transcript(second)[-1].content == "done"
+    assert (await setup.transcript(first))[-1].content == "done"
+    assert (await setup.transcript(second))[-1].content == "done"
 
 
 async def test_shutdown_stops_runs_and_books_a_carry_on(make_setup):
@@ -356,6 +356,6 @@ async def test_a_carry_on_runs_on_the_next_start(make_setup):
     restarted = setup.reopen()
     await restarted.worker.run_until_idle()
 
-    last_two = restarted.transcript(sid)[-2:]
+    last_two = (await restarted.transcript(sid))[-2:]
     assert last_two[0].content == f"<reminder>\n{CARRY_ON}\n</reminder>"
     assert last_two[1].content == "Carried on."

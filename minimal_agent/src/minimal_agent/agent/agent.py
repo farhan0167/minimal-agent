@@ -254,7 +254,7 @@ class Agent:
             )
         if (backend is None) != (model is None):
             raise ValueError("backend and model go together")
-        return self._session_manager.create_session(
+        return await self._session_manager.create_session(
             model=model or self._llm.model,
             backend=backend or self._llm.backend,
             behavior_prompt=self._behavior_prompt,
@@ -278,9 +278,9 @@ class Agent:
         wakeup is for hosts that can resume the session later; see
         SessionView.wakeup.
         """
-        meta = self._session_manager.read_meta(session_id)
+        meta = await self._session_manager.read_meta(session_id)
         self._resolve_load_root(meta)
-        return self._session_manager.load_session(
+        return await self._session_manager.load_session(
             session_id,
             behavior_prompt=self._behavior_prompt,
             context_sources=self._context_sources,
@@ -410,6 +410,12 @@ class Agent:
         crashed run leaves a truthful record), and each LLM call emits a
         call.response with latency and usage. On a bare context the scope
         is a NullScope and the same emissions go nowhere.
+
+        The scope is flushed after each step, once the reply and its tool
+        results are recorded, and before queued messages are reported
+        delivered. run.end itself is saved by the next flush; a host that
+        stores sessions in a database (the worker does this) flushes after
+        the run.
         """
         llm = self._llm_for_run(llm)
         toolset = self._toolset
@@ -503,6 +509,7 @@ class Agent:
                 yield assistant_msg
 
                 if not tool_calls:
+                    await context.scope.flush()
                     status = RunEndStatus.COMPLETED
                     return
 
@@ -526,6 +533,7 @@ class Agent:
                     context.add(parts_msg)
                     yield parts_msg
 
+                await context.scope.flush()
                 if stop is not None and stop.is_set():
                     status = RunEndStatus.STOPPED
                     return
@@ -536,6 +544,7 @@ class Agent:
                         suspend.clear()
                         for msg in waiting:
                             context.add(msg)
+                        await context.scope.flush()
                         await queue.delivered(waiting)
                         for msg in waiting:
                             yield msg

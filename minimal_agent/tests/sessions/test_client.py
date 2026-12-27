@@ -425,5 +425,5 @@ async def test_an_unknown_session_id_raises(make_setup):
         with pytest.raises(SessionNotFoundError):
             await call
     with pytest.raises(SessionNotFoundError):
-        client.watch("nope")
+        await anext(client.watch("nope"))
     assert await client.inbox.pending("nope") == []

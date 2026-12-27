@@ -131,8 +131,8 @@ class App(FastAPI):
         super().__init__(lifespan=_lifespan, **fastapi_kwargs)
 
         self.agents: dict[str, Agent] = _normalize_agents(agents)
-        base_dir = Path(sessions_dir) if sessions_dir else Path(settings.SESSIONS_DIR)
-        self.session_manager = SessionManager(base_dir=base_dir)
+        self._sessions_dir = Path(sessions_dir or settings.SESSIONS_DIR)
+        self.session_manager = SessionManager(base_dir=self._sessions_dir)
         # One store for every agent — sessions created by any of them are
         # listable and resumable through this App.
         for agent in self.agents.values():
@@ -156,7 +156,7 @@ class App(FastAPI):
     @asynccontextmanager
     async def _run_agents(self):
         await self.local_server.load()
-        inbox = LocalInbox(self.session_manager.base_dir)
+        inbox = LocalInbox(self._sessions_dir)
         try:
             self._client = SessionClient(
                 self.agents, inbox, MemoryFeed(), llms=self.llms

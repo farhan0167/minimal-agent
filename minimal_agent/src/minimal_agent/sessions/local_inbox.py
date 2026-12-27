@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 
-from ..agent.session import DEFAULT_SESSIONS_DIR
+from ..agent.file_storage import DEFAULT_SESSIONS_DIR
 from .inbox import StopRequests
 from .items import (
     Claim,
