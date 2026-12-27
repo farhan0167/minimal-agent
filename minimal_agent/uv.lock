@@ -506,6 +506,7 @@ name = "mini-agent-kit"
 version = "0.3.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx" },
     { name = "openai" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -540,6 +541,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.115.0" },
+    { name = "httpx", specifier = ">=0.27.0" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.9.0,<2" },
     { name = "openai", specifier = ">=2.30.0" },
     { name = "pdf2image", marker = "extra == 'pdf'", specifier = ">=1.17.0" },
