@@ -528,20 +528,7 @@ Tools are how the agent interacts with the world. Each tool is a class that inhe
 
 Tools from any [MCP](https://modelcontextprotocol.io) server can sit alongside the built-ins — same dispatcher, same permission flow, same observability. Requires the mcp extra (`pip install "mini-agent-kit[mcp]"`).
 
-`MCPToolProvider` is an async context manager that owns the server connections: on enter it connects to each configured server (`MCPServerStdio` for local subprocesses, `MCPServerHTTP` for streamable-HTTP endpoints), discovers its tools, and returns one ready `BaseTool` instance per remote tool; on exit it closes everything. Pass the instances to `Agent(tools=[...])` like any other tool, and keep the provider open for the agent's whole life:
-
-```python
-from minimal_agent.tools.mcp import MCPServerStdio, MCPToolProvider
-
-async with MCPToolProvider(
-    servers=[MCPServerStdio(name="fs", command="npx",
-                            args=["-y", "@modelcontextprotocol/server-filesystem", "."])],
-) as mcp_tools:
-    agent = Agent(llm=llm, tools=[*my_tools, *mcp_tools], workspace_root=workspace)
-    ...
-```
-
-Servers can also be declared in `.minimal_agent/mcp.json` using the ecosystem-standard `mcpServers` format that MCP marketplaces publish, so a server's install snippet pastes in unchanged:
+Servers are entries in the ecosystem-standard `mcpServers` format that MCP marketplaces publish, so a server's install snippet pastes in unchanged:
 
 ```json
 {
@@ -561,17 +548,27 @@ Servers can also be declared in `.minimal_agent/mcp.json` using the ecosystem-st
 }
 ```
 
-```python
-from minimal_agent.tools.mcp import MCPToolProvider
+Entries with `command` run as stdio subprocesses; entries with `url` connect over streamable HTTP. `${VAR}` references are expanded from the environment when the server connects and saved as written, so tokens can stay in `.env`.
 
-async with MCPToolProvider.from_json() as mcp_tools:   # reads .minimal_agent/mcp.json
-    agent = Agent(llm=llm, tools=[*my_tools, *mcp_tools], workspace_root=workspace)
-    ...
+`MCPServers` keeps the servers in the "mcp" setting connected and hands their tools to agents. It's an async context manager: entering connects the saved servers, leaving closes them. `add(name, entry)` connects and saves only if that worked, `remove(name)` and `reconnect(name)` do what they say, and `status()` reports each server, with the error of one that failed. The tools sit beside each agent's own (`agent.set_mcp_tools()`); a run that's going keeps the tools it started with, and the next run gets the new set.
+
+```python
+from minimal_agent.settings_store import FileSettings, MemorySettings
+from minimal_agent.tools.mcp import MCPServers
+
+agent = Agent(llm=llm, tools=my_tools, workspace_root=workspace)
+
+# FileSettings(".minimal_agent") reads and saves .minimal_agent/mcp.json;
+# MemorySettings() keeps servers only while this runs.
+async with MCPServers(MemorySettings(), agents=[agent]) as mcp:
+    await mcp.add("fs", {"command": "npx",
+                         "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]})
+    ...   # agent.run(...) now has mcp__fs__* tools
 ```
 
-Entries with `command` run as stdio subprocesses; entries with `url` connect over streamable HTTP. `${VAR}` references are expanded from the environment at load time — failing fast if unset — so tokens stay in `.env` rather than the checked-in file. `MCPToolProvider.from_json(path)` accepts a custom location, and `load_mcp_servers(path)` returns the parsed configs if you want to filter or extend them before constructing the provider.
+`App` does this for you: it opens `MCPServers` on its settings folder at startup (`app.mcp_servers`), and the UI's Settings adds and removes servers through `/api/mcp-servers`.
 
-Remote tool names are prefixed `mcp__<server>__<tool>` so nothing collides. The server's own JSON Schema is shipped to the model verbatim, and the server validates arguments authoritatively — a bad call comes back as an ordinary tool error the model can correct. Tools the server declares read-only (`readOnlyHint`) skip permission prompts; everything else asks through the session's `permission_callback` unless the server is configured with `require_permission=False`.
+Remote tool names are prefixed `mcp__<server>__<tool>` so nothing collides. The server's own JSON Schema is shipped to the model verbatim, and the server validates arguments authoritatively — a bad call comes back as an ordinary tool error the model can correct. Tools the server declares read-only (`readOnlyHint`) skip permission prompts; everything else asks through the session's `permission_callback` unless its entry sets `"require_permission": false`.
 
 ### Spawning sub-agents
 

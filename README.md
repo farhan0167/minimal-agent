@@ -122,66 +122,7 @@ Any [MCP](https://modelcontextprotocol.io) server's tools can sit alongside the 
 pip install "mini-agent-kit[mcp]"
 ```
 
-Wrap your agent in an `MCPToolProvider` — it connects to each server, discovers its tools, and hands you ready-to-register tool instances:
-
-```python
-import asyncio
-from pathlib import Path
-
-from minimal_agent import LLM, Agent, Message, Role, Settings
-from minimal_agent.tools.builtin import ReadFile, RunShell
-from minimal_agent.tools.mcp import MCPServerHTTP, MCPServerStdio, MCPToolProvider
-
-settings = Settings()
-workspace = Path.cwd()
-
-llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
-
-
-async def main():
-    async with MCPToolProvider(
-        servers=[
-            # A local server, spawned as a subprocess:
-            MCPServerStdio(
-                name="fs",
-                command="npx",
-                args=["-y", "@modelcontextprotocol/server-filesystem", str(workspace)],
-            ),
-            # A remote server over streamable HTTP:
-            MCPServerHTTP(
-                name="linear",
-                url="https://mcp.linear.app/mcp",
-                headers={"Authorization": "Bearer <token>"},
-            ),
-        ],
-    ) as mcp_tools:
-        agent = Agent(
-            llm=llm,
-            tools=[
-                ReadFile(workspace_root=workspace, read_timestamps={}),
-                RunShell(workspace_root=workspace),
-                *mcp_tools,   # e.g. mcp__fs__read_file, mcp__linear__create_issue
-            ],
-            workspace_root=workspace,
-        )
-
-        session = await agent.create_session()
-        session.context.add(
-            Message(role=Role.USER, content="File a Linear issue for the TODOs in main.py")
-        )
-        async for message in agent.run(session.context):
-            if message.role == Role.ASSISTANT and message.content:
-                print(message.content)
-
-
-asyncio.run(main())
-```
-
-Tool names are prefixed `mcp__<server>__<tool>`, so nothing collides with your local tools. Non-read-only MCP tools ask for permission through the same `permission_callback` as built-in tools; servers you trust can be marked `MCPServerStdio(..., require_permission=False)`.
-
-### Or configure servers in `.minimal_agent/mcp.json`
-
-Instead of programmatic configs, drop the standard `mcpServers` JSON — the same format MCP marketplaces publish and Claude Desktop / Cursor read, so install snippets paste in unchanged — into `.minimal_agent/mcp.json`:
+Served with `App`, there's nothing to write: open **Settings → MCP servers** in the browser and add one by command, by URL, or by pasting the `mcpServers` snippet from its install page. It connects before it's saved, and its tools reach every agent from the next message. Settings saves the servers in `.minimal_agent/mcp.json`, in the standard `mcpServers` format MCP marketplaces publish and Claude Desktop / Cursor read, and the App connects them at startup. You can write that file by hand too:
 
 ```json
 {
@@ -201,21 +142,53 @@ Instead of programmatic configs, drop the standard `mcpServers` JSON — the sam
 }
 ```
 
-```python
-async with MCPToolProvider.from_json() as mcp_tools:   # reads .minimal_agent/mcp.json
-    agent = Agent(llm=llm, tools=[*local_tools, *mcp_tools], workspace_root=workspace)
-```
+Entries with `command` run as stdio subprocesses; entries with `url` connect over streamable HTTP. `${VAR}` references are expanded from the environment when the server connects and saved as written, so tokens can stay in your `.env`. A server that fails to connect shows its error in Settings; the app still starts.
 
-Entries with `command` run as stdio subprocesses; entries with `url` connect over streamable HTTP. `${VAR}` references are expanded from the environment at load time (and fail fast if unset), so tokens stay in your `.env` — never commit secrets into the JSON itself. `MCPToolProvider.from_json(path)` accepts a custom location, and `load_mcp_servers(path)` returns the parsed configs if you want to filter or extend them before constructing the provider.
-
-The provider must stay open for the agent's whole life. To serve an MCP-equipped agent over HTTP, use the async `app.a_serve()` inside the provider block — the blocking `app.serve()` would try to own its own event loop:
+Without the App, `MCPServers` does the same in code. Give it a settings store and the agents to hand tools to:
 
 ```python
+import asyncio
+from pathlib import Path
+
+from minimal_agent import LLM, Agent, Message, Role, Settings
+from minimal_agent.settings_store import FileSettings, MemorySettings
+from minimal_agent.tools.builtin import ReadFile
+from minimal_agent.tools.mcp import MCPServers
+
+settings = Settings()
+workspace = Path.cwd()
+agent = Agent(
+    llm=LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND),
+    tools=[ReadFile(workspace_root=workspace, read_timestamps={})],
+    workspace_root=workspace,
+)
+
+
 async def main():
-    async with MCPToolProvider(servers=[...]) as mcp_tools:
-        app = App(agents=Agent(llm=llm, tools=[*local_tools, *mcp_tools]))
-        await app.a_serve()                  # async serve() — same host/port args
+    # MemorySettings(): servers added below exist only while this runs.
+    # FileSettings(".minimal_agent") instead: connect what's in mcp.json, and save to it.
+    async with MCPServers(MemorySettings(), agents=[agent]) as mcp:
+        status = await mcp.add("fs", {
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-filesystem", str(workspace)],
+        })
+        if not status.connected:
+            raise SystemExit(status.error)
+
+        session = await agent.create_session()
+        session.context.add(Message(role=Role.USER, content="Summarize the TODOs here"))
+        async for message in agent.run(session.context):
+            if message.role == Role.ASSISTANT and message.content:
+                print(message.content)
+    # leaving the block closes every connection
+
+
+asyncio.run(main())
 ```
+
+`add()` connects first and saves only if that worked; `remove()` and `reconnect()` do what they say, and `status()` reports each server. A run that's going keeps the tools it started with; the next run gets the new set.
+
+Tool names are prefixed `mcp__<server>__<tool>`, so nothing collides with your local tools. Non-read-only MCP tools ask for permission through the same `permission_callback` as built-in tools; for a server you trust, set `"require_permission": false` in its entry (in Settings, turn off "Ask before running its tools").
 
 ## Development
 

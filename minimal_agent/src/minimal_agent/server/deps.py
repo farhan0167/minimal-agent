@@ -35,3 +35,8 @@ def get_session_defaults(request: Request) -> SessionDefaults:
 
 def get_local_server(request: Request) -> LocalServerStore:
     return request.app.local_server
+
+
+def get_mcp_servers(request: Request):
+    """The App's MCPServers, or None without the mcp extra."""
+    return request.app.mcp_servers

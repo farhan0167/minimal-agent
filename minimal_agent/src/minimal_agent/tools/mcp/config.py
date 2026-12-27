@@ -1,11 +1,32 @@
-"""Server configuration dataclasses for MCP connections.
+"""MCP server configs, and parsing them from the ecosystem-standard
+`mcpServers` entries MCP marketplaces publish and Claude Desktop / Cursor /
+VS Code read, so a server's install snippet pastes in unchanged:
 
-Pure data — this module deliberately imports nothing from the `mcp` SDK so
-hosts can type-annotate their configs without forcing the optional extra. See
-[.claude/specifications/mcp-integration.md](../../../.claude/specifications/mcp-integration.md)
-for the design.
+    {
+      "mcpServers": {
+        "notionApi": {
+          "command": "npx",
+          "args": ["-y", "@notionhq/notion-mcp-server"],
+          "env": {"NOTION_TOKEN": "${NOTION_TOKEN}"}
+        },
+        "linear": {
+          "url": "https://mcp.linear.app/mcp",
+          "headers": {"Authorization": "Bearer ${LINEAR_TOKEN}"}
+        }
+      }
+    }
+
+An entry with `command` is stdio; one with `url` is streamable HTTP. String
+values may reference environment variables as `${VAR}`, expanded when the
+server connects, so secrets can stay in the environment. The non-standard
+keys `require_permission` (default true) and `trust_read_only_hints`
+(default false) are our extensions.
+
+Pure data: this module imports nothing from the `mcp` SDK. See
+[.claude/specifications/mcp-integration.md](../../../.claude/specifications/mcp-integration.md).
 """
 
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Union
@@ -62,3 +83,75 @@ class MCPServerHTTP:
 
 
 MCPServerConfig = Union[MCPServerStdio, MCPServerHTTP]
+
+
+_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+# `type` values seen in marketplace snippets, normalized per transport.
+_STDIO_TYPES = {"stdio"}
+_HTTP_TYPES = {"http", "streamable-http", "streamable_http"}
+
+
+def _expand(value: str, *, server: str) -> str:
+    """Substitute ${VAR} from the environment; unset variables fail fast."""
+
+    def replace(match: re.Match) -> str:
+        var = match.group(1)
+        expanded = os.environ.get(var)
+        if expanded is None:
+            raise ValueError(
+                f"MCP server {server!r}: environment variable {var!r} "
+                f"is not set (referenced as ${{{var}}})"
+            )
+        return expanded
+
+    return _VAR_RE.sub(replace, value)
+
+
+def _expand_dict(values: dict, *, server: str) -> dict:
+    return {k: _expand(v, server=server) for k, v in values.items()}
+
+
+def parse_mcp_server(name: str, entry: dict) -> MCPServerConfig:
+    """One `mcpServers` entry as a server config, with ${VAR} expanded.
+    Raises ValueError on a malformed entry or an unset variable."""
+    if not isinstance(entry, dict):
+        raise ValueError(f"MCP server {name!r} must be a JSON object")
+
+    has_command = "command" in entry
+    has_url = "url" in entry
+    if has_command == has_url:
+        raise ValueError(
+            f"MCP server {name!r} must have exactly one of "
+            "'command' (stdio) or 'url' (streamable HTTP)"
+        )
+
+    declared = entry.get("type")
+    if declared is not None:
+        expected = _STDIO_TYPES if has_command else _HTTP_TYPES
+        if declared not in expected:
+            transport = "command (stdio)" if has_command else "url (streamable HTTP)"
+            raise ValueError(
+                f"MCP server {name!r} declares type {declared!r}, which does "
+                f"not match its {transport} transport"
+            )
+
+    require_permission = bool(entry.get("require_permission", True))
+    trust_read_only_hints = bool(entry.get("trust_read_only_hints", False))
+
+    if has_command:
+        return MCPServerStdio(
+            name=name,
+            command=_expand(entry["command"], server=name),
+            args=[_expand(a, server=name) for a in entry.get("args", [])],
+            env=_expand_dict(entry.get("env", {}), server=name),
+            require_permission=require_permission,
+            trust_read_only_hints=trust_read_only_hints,
+        )
+    return MCPServerHTTP(
+        name=name,
+        url=_expand(entry["url"], server=name),
+        headers=_expand_dict(entry.get("headers", {}), server=name),
+        require_permission=require_permission,
+        trust_read_only_hints=trust_read_only_hints,
+    )
