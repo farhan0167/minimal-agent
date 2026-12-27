@@ -9,6 +9,7 @@ __all__ = [
     "UnknownAgentError",
     "create_session",
     "find_owner",
+    "named_agents",
     "open_session",
     "resolve_agent",
 ]
@@ -16,6 +17,17 @@ __all__ = [
 
 class UnknownAgentError(LookupError):
     """The requested agent name is not in the registry."""
+
+
+def named_agents(agents: Agent | dict[str, Agent]) -> dict[str, Agent]:
+    """The registry: agents by name. A single agent is named "default"; a
+    dict is used as it is. Every process that shares sessions must name its
+    agents the same."""
+    if isinstance(agents, Agent):
+        return {"default": agents}
+    if not agents:
+        raise ValueError("At least one agent is needed")
+    return agents
 
 
 def resolve_agent(agents: dict[str, Agent], name: str | None) -> tuple[str, Agent]:

@@ -2,12 +2,12 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from ..deps import get_local_server
-from ..local_server import (
+from ...llm.local_server import (
     LocalServerStore,
     LocalServerUnreachableError,
     check_local_server,
 )
+from ..deps import get_local_server
 from ..schemas import LocalServerRequest, LocalServerSaved
 
 router = APIRouter(prefix="/local-server", tags=["settings"])

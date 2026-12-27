@@ -17,6 +17,10 @@ from pydantic import BaseModel
 from minimal_agent import App
 from minimal_agent.agent import INTERRUPTED_RESPONSE_MARKER, Agent, Context
 from minimal_agent.config import Backend, settings
+from minimal_agent.llm.local_server import (
+    LocalServerUnreachableError,
+    check_local_server,
+)
 from minimal_agent.llm.types import (
     ContentPart,
     GenerateResponse,
@@ -25,10 +29,6 @@ from minimal_agent.llm.types import (
     StreamChunk,
     ToolCallDelta,
     Usage,
-)
-from minimal_agent.server.local_server import (
-    LocalServerUnreachableError,
-    check_local_server,
 )
 from minimal_agent.server.routes import local_server as local_server_routes
 from minimal_agent.tools.base import BaseTool

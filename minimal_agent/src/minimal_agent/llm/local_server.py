@@ -11,8 +11,8 @@ process that didn't make the change picks it up too.
 
 from openai import AsyncOpenAI
 
-from ..llm import LLMRegistry
 from ..settings_store import SettingsStore
+from .registry import LLMRegistry
 
 SETTING = "local_server"
 

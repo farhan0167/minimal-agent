@@ -6,8 +6,8 @@ from fastapi import APIRouter, Depends
 
 from ...agent import Agent
 from ...llm import LLMRegistry
+from ...llm.local_server import LocalServerStore
 from ..deps import get_agents, get_llms, get_local_server, get_session_defaults
-from ..local_server import LocalServerStore
 from ..schemas import AgentInfo, ConfigResponse, LocalServerInfo
 from ..service import display_name, session_default
 from ..session_defaults import SessionDefaults

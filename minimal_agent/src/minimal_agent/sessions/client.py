@@ -13,7 +13,7 @@ from .approvals import ApprovalNotFoundError, awaiting_approval
 from .feed import SessionEvent, SessionFeed, publish_cancelled, publish_queued
 from .inbox import Inbox
 from .items import Decision, InboxItem, InboxKind, PendingItem
-from .owners import create_session, find_owner
+from .owners import create_session, find_owner, named_agents
 from .wakeup import InboxWakeup
 
 
@@ -39,22 +39,55 @@ class SessionClient:
     same id the HTTP routes and agent.load_session() use, and raise
     SessionNotFoundError for an id no registered agent owns.
 
+    Pass the inbox and feed the worker uses, or a Postgres URL as database
+    to talk to the workers of App(database=...) from another process, and
+    open it with `async with`:
+
+        async with SessionClient(agent, database=url) as client:
+            session_id = await client.create()
+
+    Pass the agents as App has them: one Agent, or a dict by name.
+
+    database needs the postgres extra, and points the agents' sessions at
+    it.
+
     llms, when given, is what send() checks a chosen backend against: pass
     the worker's, so a backend it can't build is refused when it is sent.
     """
 
     def __init__(
         self,
-        agents: dict[str, Agent],
-        inbox: Inbox,
-        feed: SessionFeed,
+        agents: Agent | dict[str, Agent],
+        inbox: Inbox | None = None,
+        feed: SessionFeed | None = None,
         *,
+        database: str | None = None,
         llms: LLMRegistry | None = None,
     ) -> None:
+        agents = named_agents(agents)
+        self._postgres = None
+        if database is not None:
+            if inbox is not None or feed is not None:
+                raise ValueError("Pass database, or an inbox and a feed")
+            from ..postgres import PostgresSetup
+
+            self._postgres = PostgresSetup(database, agents)
+            inbox, feed = self._postgres.inbox, self._postgres.feed
+        elif inbox is None or feed is None:
+            raise ValueError("Pass an inbox and a feed, or a database")
         self.agents = agents
         self.inbox = inbox
         self.feed = feed
         self.llms = llms
+
+    async def __aenter__(self) -> "SessionClient":
+        if self._postgres is not None:
+            await self._postgres.open()
+        return self
+
+    async def __aexit__(self, *exc_info) -> None:
+        if self._postgres is not None:
+            await self._postgres.close()
 
     async def create(
         self,
