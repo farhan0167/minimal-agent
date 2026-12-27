@@ -150,3 +150,18 @@ def test_clearing_the_local_server_makes_localhost_unavailable(env):
     assert Backend.LOCALHOST not in registry.backends()
     with pytest.raises(BackendUnavailableError, match="local server"):
         registry.get(Backend.LOCALHOST, "llama3.2")
+
+
+def test_an_agents_own_localhost_llm_outlives_the_local_server(env):
+    own = LLM(model="mine", backend=Backend.LOCALHOST, base_url="http://127.0.0.1:1/v1")
+    registry = LLMRegistry([own])
+    registry.clear_local_server()
+    assert Backend.LOCALHOST in registry.backends()
+    assert "127.0.0.1:1" in str(registry.get(Backend.LOCALHOST, "other").raw.base_url)
+
+    registry.set_local_server("http://localhost:11434/v1")
+    assert "11434" in str(registry.get(Backend.LOCALHOST, "llama").raw.base_url)
+    assert registry.get(Backend.LOCALHOST, "x", default=own).raw is own.raw
+
+    registry.clear_local_server()
+    assert "127.0.0.1:1" in str(registry.get(Backend.LOCALHOST, "other").raw.base_url)

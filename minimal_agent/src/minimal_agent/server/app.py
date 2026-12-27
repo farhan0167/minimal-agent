@@ -27,6 +27,7 @@ from ..agent import Agent, SessionManager
 from ..config import settings
 from ..llm import LLMRegistry
 from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
+from ..settings_store import FileSettings
 from .local_server import LocalServerStore
 from .routes import api_router
 from .session_defaults import SessionDefaults
@@ -133,11 +134,9 @@ class App(FastAPI):
         for agent in self.agents.values():
             agent.session_manager = self.session_manager
         self.llms = LLMRegistry(agent.llm for agent in self.agents.values())
-        settings_path = Path(settings_dir or settings.SETTINGS_DIR)
-        self.session_defaults = SessionDefaults(settings_path)
-        self.local_server = LocalServerStore(settings_path)
-        if (saved := self.local_server.get()) is not None:
-            self.llms.set_local_server(*saved)
+        self.settings = FileSettings(settings_dir or settings.SETTINGS_DIR)
+        self.session_defaults = SessionDefaults(self.settings)
+        self.local_server = LocalServerStore(self.settings, self.llms)
 
         self.include_router(api_router, prefix="/api")
         self._ui_mounted = False
@@ -151,6 +150,7 @@ class App(FastAPI):
 
     @asynccontextmanager
     async def _run_agents(self):
+        await self.local_server.load()
         inbox = LocalInbox(self.session_manager.base_dir)
         try:
             self._client = SessionClient(

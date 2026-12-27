@@ -54,7 +54,7 @@ async def create_session_route(
     any, else on the agent's own LLM."""
     try:
         name, agent = resolve_agent(client.agents, req.agent)
-        start = session_default(name, agent, defaults, llms)
+        start = await session_default(name, agent, defaults, llms)
         session_id = await client.create(
             name,
             backend=Backend(start.backend) if start.saved else None,

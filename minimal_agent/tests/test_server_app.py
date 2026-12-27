@@ -1201,3 +1201,17 @@ async def test_a_serve_runs_on_current_loop(tmp_path, unused_tcp_port):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+def test_an_agent_on_localhost_keeps_it_with_no_local_server_saved(tmp_path):
+    agent = make_agent(tmp_path / "ws")
+    agent.llm.backend = Backend.LOCALHOST
+    with TestClient(make_app(tmp_path, agents=agent)) as client:
+        assert "localhost" in client.get("/api/config").json()["backends"]
+
+        resp = client.put(
+            "/api/local-server", json={"base_url": "http://localhost:1/v1"}
+        )
+        assert resp.status_code == 400
+        assert client.delete("/api/local-server").status_code == 204
+        assert "localhost" in client.get("/api/config").json()["backends"]
