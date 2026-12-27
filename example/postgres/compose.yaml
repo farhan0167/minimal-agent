@@ -1,0 +1,56 @@
+# Postgres, the web app on http://localhost:8000, and two workers.
+#
+#   cp .env.example .env    # set your API key
+#   docker compose up --build
+#
+# Run the app and workers outside Docker instead with
+# `docker compose up -d postgres`, then `uv run app.py` and `uv run worker.py`.
+
+name: postgres-example
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agents
+      POSTGRES_PASSWORD: agents
+      POSTGRES_DB: agents
+    ports:
+      - "54330:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "agents"]
+      interval: 2s
+      retries: 15
+
+  app:
+    build:
+      context: ../..
+      dockerfile: example/postgres/Dockerfile
+    command: ["python", "app.py"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://agents:agents@postgres:5432/agents
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ../..
+      dockerfile: example/postgres/Dockerfile
+    command: ["python", "worker.py"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://agents:agents@postgres:5432/agents
+    deploy:
+      replicas: 2
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  postgres:

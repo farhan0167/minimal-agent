@@ -1,0 +1,8 @@
+**/.venv
+**/node_modules
+**/__pycache__
+**/.minimal_agent
+**/.env
+.git
+web/dist
+minimal_agent/src/minimal_agent/server/static
