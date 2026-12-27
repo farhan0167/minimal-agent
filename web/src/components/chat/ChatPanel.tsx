@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { useChatRuntime } from "../../hooks/use-chat-runtime";
 import type { ModelChoice, ReasoningState } from "../../hooks/use-chat-runtime";
@@ -68,13 +68,21 @@ export function ChatPanel({ sessionId, agent, onModelSent }: ChatPanelProps) {
 
   const { runtime, isLoaded, wakeup, cancelWakeup, waits, cancelWait, decide } =
     useChatRuntime(sessionId, reasoningRef, modelRef, onModelSent);
-  const [toolUIs, setToolUIs] = useState<ReturnType<typeof buildToolUIs>>([]);
-
+  // Names only grow: a tool taken away (an MCP server removed in Settings)
+  // keeps its card for the calls already in the transcript.
+  const [toolNames, setToolNames] = useState<string[]>([]);
   useEffect(() => {
-    getTools(agent).then((tools) => {
-      setToolUIs(buildToolUIs(tools.map((t) => t.name)));
-    });
+    const load = () =>
+      getTools(agent).then((tools) => {
+        setToolNames((known) => {
+          const added = tools.map((t) => t.name).filter((n) => !known.includes(n));
+          return added.length > 0 ? [...known, ...added] : known;
+        });
+      });
+    void load();
+    return onConfigChanged(() => void load());
   }, [agent]);
+  const toolUIs = useMemo(() => buildToolUIs(toolNames), [toolNames]);
 
   if (!isLoaded) {
     return (

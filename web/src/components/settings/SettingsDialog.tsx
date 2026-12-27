@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Cpu, Plug, Server } from "lucide-react";
 import { resetSessionDefault, setSessionDefault } from "../../api/agents";
 import {
   type AgentConfig,
@@ -12,7 +13,9 @@ import {
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field, Select } from "../ui/Field";
+import { SideNav, type SideNavItem } from "../ui/SideNav";
 import { Text } from "../ui/Text";
+import { MCPServersSection } from "./MCPServersSection";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -20,13 +23,23 @@ interface SettingsDialogProps {
 }
 
 /**
- * App settings: the local server the `localhost` backend talks to, and per
- * agent the model its new sessions start on. A session's own model is
+ * App settings: the local server the `localhost` backend talks to, per
+ * agent the model its new sessions start on, and the MCP servers whose
+ * tools every agent gets. A session's own model is
  * changed from the chat box and is not here; changing the default never
  * moves an open session.
  */
+type Page = "models" | "local-server" | "mcp";
+
+const PAGES: SideNavItem<Page>[] = [
+  { id: "models", label: "Models", icon: Cpu },
+  { id: "local-server", label: "Local server", icon: Server },
+  { id: "mcp", label: "MCP servers", icon: Plug },
+];
+
 export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   const [config, setConfig] = useState<ServerConfig | null>(null);
+  const [page, setPage] = useState<Page>("models");
 
   const reload = useCallback(async () => {
     setConfig(await getConfig());
@@ -49,35 +62,51 @@ export function SettingsDialog({ open, onClose }: SettingsDialogProps) {
   };
 
   return (
-    <Dialog open={open} onClose={onClose} title="Settings">
-      <div className="flex flex-col gap-6 p-6">
-        {config && (
-          <LocalServerForm
-            saved={config.local_server}
-            onChange={onLocalServerChange}
-          />
-        )}
-        <div className="flex flex-col gap-1">
-          <Text variant="label" as="h3">
-            New sessions
-          </Text>
-          <Text variant="caption">
-            The model a new session starts on. Open sessions keep theirs; change
-            one from its chat box.
-          </Text>
+    <Dialog open={open} onClose={onClose} title="Settings" size="lg">
+      <div className="flex flex-1 min-h-0">
+        <SideNav
+          label="Settings sections"
+          items={PAGES}
+          current={page}
+          onSelect={setPage}
+        />
+        <div className="flex flex-col gap-6 flex-1 min-w-0 overflow-y-auto p-6">
+          {page === "models" && (
+            <>
+              <div className="flex flex-col gap-1">
+                <Text variant="label" as="h3">
+                  New sessions
+                </Text>
+                <Text variant="caption">
+                  The model a new session starts on. Open sessions keep theirs;
+                  change one from its chat box.
+                </Text>
+              </div>
+              {config === null ? (
+                <Text variant="caption">Loading…</Text>
+              ) : (
+                config.agents.map((agent) => (
+                  <SessionDefaultForm
+                    key={agent.name}
+                    agent={agent}
+                    backends={config.backends}
+                    showName={config.agents.length > 1}
+                  />
+                ))
+              )}
+            </>
+          )}
+          {page === "local-server" &&
+            (config === null ? (
+              <Text variant="caption">Loading…</Text>
+            ) : (
+              <LocalServerForm
+                saved={config.local_server}
+                onChange={onLocalServerChange}
+              />
+            ))}
+          {page === "mcp" && <MCPServersSection open={open} />}
         </div>
-        {config === null ? (
-          <Text variant="caption">Loading…</Text>
-        ) : (
-          config.agents.map((agent) => (
-            <SessionDefaultForm
-              key={agent.name}
-              agent={agent}
-              backends={config.backends}
-              showName={config.agents.length > 1}
-            />
-          ))
-        )}
       </div>
     </Dialog>
   );

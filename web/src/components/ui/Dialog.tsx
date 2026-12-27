@@ -20,7 +20,7 @@ import { Text } from "./Text";
  * for free is written out below, once.
  */
 
-export type DialogSize = "md" | "full";
+export type DialogSize = "md" | "lg" | "full";
 
 interface DialogProps {
   open: boolean;
@@ -34,6 +34,7 @@ interface DialogProps {
 
 const SIZES: Record<DialogSize, string> = {
   md: "w-full max-w-md",
+  lg: "w-full max-w-3xl h-[80vh]",
   full: "w-full max-w-5xl h-[85vh]",
 };
 
