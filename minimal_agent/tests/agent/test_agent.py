@@ -970,7 +970,7 @@ async def test_run_start_tools_json_parses_back_to_the_tool_schemas():
     assert start.backend == "openai"
     parsed = json.loads(start.tools_json)
     assert [t["name"] for t in parsed] == ["test_tool"]
-    assert parsed == [t.model_dump() for t in agent._llm_tools]
+    assert parsed == [t.model_dump() for t in agent._toolset.llm_tools]
 
 
 async def test_bare_context_emits_nothing_and_runs_unchanged():

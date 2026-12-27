@@ -44,8 +44,8 @@ async def set_session_default_route(
         raise HTTPException(
             status_code=400, detail=f"Backend {req.backend.value!r} is not available"
         )
-    defaults.set(name, req.backend, req.model.strip())
-    return session_default(name, agent, defaults, llms)
+    await defaults.set(name, req.backend, req.model.strip())
+    return await session_default(name, agent, defaults, llms)
 
 
 @router.delete("/agents/{name}/session-default", response_model=SessionDefault)
@@ -57,5 +57,5 @@ async def reset_session_default_route(
 ):
     """Go back to starting new sessions on the agent's own LLM."""
     agent = _agent(agents, name)
-    defaults.clear(name)
-    return session_default(name, agent, defaults, llms)
+    await defaults.clear(name)
+    return await session_default(name, agent, defaults, llms)

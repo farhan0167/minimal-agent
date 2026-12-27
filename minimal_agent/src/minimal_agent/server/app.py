@@ -27,6 +27,7 @@ from ..agent import Agent, SessionManager
 from ..config import settings
 from ..llm import LLMRegistry
 from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
+from ..settings_store import FileSettings
 from .local_server import LocalServerStore
 from .routes import api_router
 from .session_defaults import SessionDefaults
@@ -83,6 +84,10 @@ class App(FastAPI):
     else on its agent's LLM. The `localhost` backend talks to the server
     saved in `app.local_server`, also set from Settings.
 
+    The MCP servers in `<settings_dir>/mcp.json` connect at startup, and
+    their tools reach every agent beside its own (`app.mcp_servers`, None
+    without the mcp extra). Settings adds and removes them while it runs.
+
     Args:
         agents: A single Agent, or a dict mapping names to Agents. Names
             appear in the UI's agent picker and in the per-session sidecar.
@@ -90,7 +95,7 @@ class App(FastAPI):
             rebound to one SessionManager here, so all sessions live in a
             single consistent store. Defaults to settings.SESSIONS_DIR.
         settings_dir: Where settings set from the UI are saved
-            (session_defaults.json, local_server.json). Defaults to
+            (session_defaults.json, local_server.json, mcp.json). Defaults to
             settings.SETTINGS_DIR.
         **fastapi_kwargs: Passed through to FastAPI (title, version,
             lifespan, ...).
@@ -133,15 +138,14 @@ class App(FastAPI):
         for agent in self.agents.values():
             agent.session_manager = self.session_manager
         self.llms = LLMRegistry(agent.llm for agent in self.agents.values())
-        settings_path = Path(settings_dir or settings.SETTINGS_DIR)
-        self.session_defaults = SessionDefaults(settings_path)
-        self.local_server = LocalServerStore(settings_path)
-        if (saved := self.local_server.get()) is not None:
-            self.llms.set_local_server(*saved)
+        self.settings = FileSettings(settings_dir or settings.SETTINGS_DIR)
+        self.session_defaults = SessionDefaults(self.settings)
+        self.local_server = LocalServerStore(self.settings, self.llms)
 
         self.include_router(api_router, prefix="/api")
         self._ui_mounted = False
         self._client: SessionClient | None = None
+        self.mcp_servers = None
 
     @property
     def client(self) -> SessionClient:
@@ -151,18 +155,34 @@ class App(FastAPI):
 
     @asynccontextmanager
     async def _run_agents(self):
+        await self.local_server.load()
         inbox = LocalInbox(self.session_manager.base_dir)
         try:
             self._client = SessionClient(
                 self.agents, inbox, MemoryFeed(), llms=self.llms
             )
-            async with LocalWorker(
-                self.agents, inbox, self._client.feed, llms=self.llms
+            async with (
+                self._connect_mcp_servers(),
+                LocalWorker(self.agents, inbox, self._client.feed, llms=self.llms),
             ):
                 yield
         finally:
             self._client = None
             inbox.close()
+
+    @asynccontextmanager
+    async def _connect_mcp_servers(self):
+        try:
+            from ..tools.mcp import MCPServers
+        except ImportError:
+            yield
+            return
+        async with MCPServers(self.settings, self.agents.values()) as mcp:
+            self.mcp_servers = mcp
+            try:
+                yield
+            finally:
+                self.mcp_servers = None
 
     def _mount_ui(self) -> None:
         """Serve the bundled web UI at /, or a pointer page without it."""
@@ -197,8 +217,7 @@ class App(FastAPI):
         """Serve on the *current* event loop; awaits until interrupted.
 
         Use instead of `serve()` when the app must run inside an async
-        context whose resources live on this loop — e.g. an
-        `MCPToolProvider` block, whose server connections the agent's tool
+        context whose resources live on this loop, which the agent's tool
         calls reach through the serving loop. `serve()` there would raise:
         `uvicorn.run` calls `asyncio.run`, which refuses to nest inside a
         running loop.

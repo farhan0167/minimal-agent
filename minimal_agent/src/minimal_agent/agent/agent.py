@@ -10,7 +10,7 @@ import json
 import time
 from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
-from typing import Optional, Union
+from typing import NamedTuple, Optional, Union
 
 from ..context_sources import (
     AgentsMdSource,
@@ -70,6 +70,24 @@ def _canonical_tools_json(tools: list[LLMTool]) -> str:
     )
 
 
+class _Toolset(NamedTuple):
+    """The tools one run is given: a name lookup for dispatch, the schemas
+    sent to the model, and their canonical JSON for run.start."""
+
+    by_name: dict[str, BaseTool]
+    llm_tools: list[LLMTool]
+    tools_json: str
+
+
+def _toolset(tools: list[BaseTool]) -> _Toolset:
+    llm_tools = [t.as_llm_tool() for t in tools]
+    return _Toolset(
+        by_name={t.name: t for t in tools},
+        llm_tools=llm_tools,
+        tools_json=_canonical_tools_json(llm_tools),
+    )
+
+
 # Default context sources for the built-in software engineering agent.
 _DEFAULT_CONTEXT_SOURCES: list[ContextSource] = [
     GitStatusSource(),
@@ -107,8 +125,8 @@ class Agent:
         self._session_manager = (
             session_manager if session_manager is not None else SessionManager()
         )
-        self._tools_by_name: dict[str, BaseTool] = {t.name: t for t in tools}
-        self._llm_tools: list[LLMTool] = [t.as_llm_tool() for t in tools]
+        self._own_tools: dict[str, BaseTool] = {t.name: t for t in tools}
+        self._mcp_tools: list[BaseTool] = []
         self._max_turns = max_turns
         self._behavior_prompt = load_prompt(prompt)
         self._workspace_root = workspace_root
@@ -136,8 +154,7 @@ class Agent:
             active = [s for s in skills if s.shadowed_by is None]
             if active:
                 skill_tool = SkillTool(skills)
-                self._tools_by_name[skill_tool.name] = skill_tool
-                self._llm_tools.append(skill_tool.as_llm_tool())
+                self._own_tools[skill_tool.name] = skill_tool
                 resolved_sources.append(SkillsContextSource(skills))
 
         if any(isinstance(t, Sleep) for t in tools):
@@ -151,11 +168,9 @@ class Agent:
             *resolved_sources,
         ]
 
-        # Canonical fingerprint of the tool schemas — computed once, after
-        # skill discovery has registered its tool. Carried on run.start so
-        # "when did a tool description change?" is answerable from the
-        # session directory alone.
-        self._tools_json = _canonical_tools_json(self._llm_tools)
+        # Carried on run.start (tools_json) so "when did a tool description
+        # change?" is answerable from the session directory alone.
+        self._toolset = _toolset(self.tools)
 
     @property
     def behavior_prompt(self) -> str:
@@ -193,8 +208,19 @@ class Agent:
 
     @property
     def tools(self) -> list[BaseTool]:
-        """The agent's tools, including any registered by skill discovery."""
-        return list(self._tools_by_name.values())
+        """The agent's own tools (with any registered by skill discovery),
+        then its MCP tools."""
+        own = list(self._own_tools.values())
+        return own + [t for t in self._mcp_tools if t.name not in self._own_tools]
+
+    def set_mcp_tools(self, tools: list[BaseTool]) -> list[str]:
+        """Replace the agent's MCP tools, kept beside the tools it was built
+        with. Runs that start after this get them; a run already going keeps
+        the tools it started with. A tool named like one of the agent's own
+        is left out; returns the names left out."""
+        self._mcp_tools = list(tools)
+        self._toolset = _toolset(self.tools)
+        return [t.name for t in tools if t.name in self._own_tools]
 
     @property
     def workspace_root(self) -> Path | None:
@@ -386,6 +412,7 @@ class Agent:
         is a NullScope and the same emissions go nowhere.
         """
         llm = self._llm_for_run(llm)
+        toolset = self._toolset
         context.begin_run()
         # The SESSION snapshot must exist before run.start is emitted:
         # the event's system_prompt is blob-interned as the run record's
@@ -398,7 +425,7 @@ class Agent:
             RunStart(
                 model=llm.model,
                 backend=str(llm.backend),
-                tools_json=self._tools_json,
+                tools_json=toolset.tools_json,
                 system_prompt=context.system_prompt,
                 store_len=len(context.store),
             )
@@ -426,7 +453,7 @@ class Agent:
                     usage: Optional[Usage] = None
                     async for chunk in llm.stream(
                         messages=messages,
-                        tools=self._llm_tools,
+                        tools=toolset.llm_tools,
                         tool_choice="auto",
                         reasoning=reasoning,
                         effort=effort,
@@ -446,7 +473,7 @@ class Agent:
                 else:
                     resp = await llm.generate(
                         messages=messages,
-                        tools=self._llm_tools,
+                        tools=toolset.llm_tools,
                         tool_choice="auto",
                         reasoning=reasoning,
                         effort=effort,
@@ -482,7 +509,7 @@ class Agent:
                 pending_parts: list[ContentPart] = []
                 for tc in tool_calls:
                     result_msg, extra_parts = await dispatch(
-                        tc, self._tools_by_name, tool_ctx
+                        tc, toolset.by_name, tool_ctx
                     )
                     context.add(result_msg)
                     yield result_msg

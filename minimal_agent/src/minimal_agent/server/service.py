@@ -10,12 +10,12 @@ def display_name(name: str) -> str:
     return name.replace("_", " ").replace("-", " ").title()
 
 
-def session_default(
+async def session_default(
     name: str, agent: Agent, defaults: SessionDefaults, llms: LLMRegistry
 ) -> SessionDefault:
     """What a new session of the agent starts on: the model saved for it,
     unless its backend can no longer be built, else the agent's own."""
-    saved = defaults.get(name)
+    saved = await defaults.get(name)
     if saved is not None and saved[0] in llms.backends():
         backend, model = saved
         return SessionDefault(backend=str(backend), model=model, saved=True)

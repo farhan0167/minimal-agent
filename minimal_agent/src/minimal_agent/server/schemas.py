@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ..config import Backend
 from ..llm.types import ReasoningEffort
@@ -112,6 +112,60 @@ class LocalServerInfo(BaseModel):
 
 class LocalServerSaved(LocalServerInfo):
     models: list[str] = Field(description="What the server said it serves.")
+
+
+class MCPServerEntry(BaseModel):
+    """One server in the standard mcpServers format: a command to run
+    (stdio) or a URL (streamable HTTP). String values may reference
+    environment variables as ${VAR}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    env: dict[str, str] = Field(default_factory=dict)
+    url: str | None = None
+    headers: dict[str, str] = Field(default_factory=dict)
+    require_permission: bool = Field(
+        default=True, description="Ask before running the server's tools."
+    )
+
+    @model_validator(mode="after")
+    def _one_transport(self) -> "MCPServerEntry":
+        if (self.command is None) == (self.url is None):
+            raise ValueError("give exactly one of command (stdio) or url (HTTP)")
+        if self.command is not None and (self.url or self.headers):
+            raise ValueError("headers go with url, not command")
+        if self.url is not None and (self.args or self.env):
+            raise ValueError("args and env go with command, not url")
+        return self
+
+    def saved(self) -> dict:
+        """The entry as saved: only what was given."""
+        return self.model_dump(exclude_defaults=True)
+
+
+class MCPServerInfo(BaseModel):
+    """A server's status in this process. Env and header values are never
+    sent back."""
+
+    name: str
+    transport: Literal["stdio", "http"]
+    target: str = Field(description="The command line it runs, or its URL.")
+    connected: bool
+    error: str | None
+    tools: list[str]
+    left_out: list[str] = Field(
+        description="Its tools no agent got, because the agent has its own "
+        "tool of that name."
+    )
+
+
+class MCPServerList(BaseModel):
+    available: bool = Field(
+        description="False when the server was installed without the mcp extra."
+    )
+    servers: list[MCPServerInfo]
 
 
 class SessionDefault(BaseModel):

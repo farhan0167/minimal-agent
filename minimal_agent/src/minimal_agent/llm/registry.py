@@ -30,14 +30,15 @@ class BackendUnavailableError(ValueError):
 
 class LLMRegistry:
     def __init__(self, seeds: Iterable[LLM] = ()) -> None:
-        self._clients: dict[Backend, LLM] = {}
+        self._seeds: dict[Backend, LLM] = {}
         for llm in seeds:
-            self._clients.setdefault(llm.backend, llm)
+            self._seeds.setdefault(llm.backend, llm)
+        self._clients: dict[Backend, LLM] = {}
         self._local_server: tuple[str, str | None] | None = None
 
     def backends(self) -> list[Backend]:
         """The backends get() can serve, in Backend order."""
-        return [b for b in Backend if b in self._clients or self._can_build(b)]
+        return [b for b in Backend if b in self._seeds or self._can_build(b)]
 
     def get(self, backend: Backend, model: str, *, default: LLM | None = None) -> LLM:
         """An LLM for *model* on *backend*. *default* is used for its own
@@ -54,7 +55,8 @@ class LLMRegistry:
     def set_local_server(self, base_url: str, api_key: str | None = None) -> None:
         """Serve LOCALHOST from this OpenAI-compatible server, such as
         http://localhost:11434/v1 for Ollama. The next get() builds its client;
-        an agent whose own LLM is on localhost keeps that one."""
+        an agent whose own LLM is on localhost keeps that one, and so does the
+        registry once the server is cleared."""
         self._local_server = (base_url, api_key)
         self._clients.pop(Backend.LOCALHOST, None)
 
@@ -72,6 +74,9 @@ class LLMRegistry:
         return bool(settings.api_key_for(backend))
 
     def _build(self, backend: Backend, model: str) -> LLM:
+        local = backend == Backend.LOCALHOST and self._local_server is not None
+        if backend in self._seeds and not local:
+            return self._seeds[backend]
         if not self._can_build(backend):
             if backend == Backend.LOCALHOST:
                 reason = "no local server URL is set"
@@ -80,7 +85,7 @@ class LLMRegistry:
             raise BackendUnavailableError(
                 f"Backend {backend.value!r} is not available: {reason}"
             )
-        if backend == Backend.LOCALHOST and self._local_server is not None:
+        if local:
             base_url, api_key = self._local_server
             return LLM(
                 model=model,

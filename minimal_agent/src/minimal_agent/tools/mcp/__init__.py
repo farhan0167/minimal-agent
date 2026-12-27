@@ -1,5 +1,8 @@
 """minimal_agent.tools.mcp — MCP server tools as ordinary `BaseTool`s.
 
+`MCPServers` connects the servers in the "mcp" setting and hands their tools
+to agents, kept matching the setting while it runs.
+
 Requires the mcp extra: pip install "mini-agent-kit[mcp]".
 """
 
@@ -11,18 +14,12 @@ except ImportError as e:
     ) from e
 
 from .adapter import MCPPassthroughInput, MCPToolAdapter, MCPToolError
-from .config import MCPServerConfig, MCPServerHTTP, MCPServerStdio
-from .loader import DEFAULT_MCP_CONFIG_PATH, load_mcp_servers
-from .provider import MCPToolProvider
+from .servers import MCPServers, MCPServerStatus
 
 __all__ = [
-    "DEFAULT_MCP_CONFIG_PATH",
     "MCPPassthroughInput",
-    "MCPServerConfig",
-    "MCPServerHTTP",
-    "MCPServerStdio",
+    "MCPServerStatus",
+    "MCPServers",
     "MCPToolAdapter",
     "MCPToolError",
-    "MCPToolProvider",
-    "load_mcp_servers",
 ]

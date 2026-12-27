@@ -29,7 +29,7 @@ async def get_config(
     defaults: SessionDefaults = Depends(get_session_defaults),
     local_server: LocalServerStore = Depends(get_local_server),
 ):
-    saved = local_server.get()
+    saved = await local_server.get()
     return ConfigResponse(
         version=_version(),
         agents=[
@@ -42,7 +42,7 @@ async def get_config(
                 model=agent.llm.model,
                 backend=str(agent.llm.backend),
                 tools=[t.name for t in agent.tools],
-                session_default=session_default(name, agent, defaults, llms),
+                session_default=await session_default(name, agent, defaults, llms),
             )
             for name, agent in agents.items()
         ],
