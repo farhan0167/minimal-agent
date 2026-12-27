@@ -1,6 +1,6 @@
 """The model each agent's new sessions start on, as set from the UI.
 
-Saved in <sessions_dir>/session_defaults.json, so it survives a restart:
+Saved in <settings_dir>/session_defaults.json, so it survives a restart:
 
     {"default": {"backend": "openrouter", "model": "qwen/qwen3-coder"}}
 
@@ -16,8 +16,8 @@ FILE = "session_defaults.json"
 
 
 class SessionDefaults:
-    def __init__(self, base_dir: Path) -> None:
-        self._path = base_dir / FILE
+    def __init__(self, settings_dir: Path) -> None:
+        self._path = settings_dir / FILE
 
     def get(self, agent_name: str) -> tuple[Backend, str] | None:
         """The saved (backend, model) for the agent, or None."""

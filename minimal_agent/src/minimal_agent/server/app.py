@@ -89,6 +89,9 @@ class App(FastAPI):
         sessions_dir: Where sessions are stored. Every registered agent is
             rebound to one SessionManager here, so all sessions live in a
             single consistent store. Defaults to settings.SESSIONS_DIR.
+        settings_dir: Where settings set from the UI are saved
+            (session_defaults.json, local_server.json). Defaults to
+            settings.SETTINGS_DIR.
         **fastapi_kwargs: Passed through to FastAPI (title, version,
             lifespan, ...).
     """
@@ -98,6 +101,7 @@ class App(FastAPI):
         *,
         agents: Agent | dict[str, Agent],
         sessions_dir: str | Path | None = None,
+        settings_dir: str | Path | None = None,
         **fastapi_kwargs,
     ) -> None:
         fastapi_kwargs.setdefault("title", "minimal-agent")
@@ -129,8 +133,9 @@ class App(FastAPI):
         for agent in self.agents.values():
             agent.session_manager = self.session_manager
         self.llms = LLMRegistry(agent.llm for agent in self.agents.values())
-        self.session_defaults = SessionDefaults(base_dir)
-        self.local_server = LocalServerStore(base_dir)
+        settings_path = Path(settings_dir or settings.SETTINGS_DIR)
+        self.session_defaults = SessionDefaults(settings_path)
+        self.local_server = LocalServerStore(settings_path)
         if (saved := self.local_server.get()) is not None:
             self.llms.set_local_server(*saved)
 

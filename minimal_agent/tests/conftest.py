@@ -2,7 +2,16 @@
 
 from pathlib import Path
 
+import pytest
+
 from minimal_agent.agent import NullScope, SessionView
+from minimal_agent.config import settings
+
+
+@pytest.fixture(autouse=True)
+def _settings_dir(tmp_path, monkeypatch):
+    """Settings an App saves land in the test's tmp folder, never the repo's."""
+    monkeypatch.setattr(settings, "SETTINGS_DIR", str(tmp_path / "settings"))
 
 
 def bare_view(workspace_root: Path | None = None) -> SessionView:

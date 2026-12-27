@@ -364,7 +364,8 @@ def test_the_local_server_survives_a_restart_and_keeps_its_key_private(
             "/api/local-server",
             json={"base_url": "http://localhost:8000/v1", "api_key": "local-key"},
         )
-    saved = tmp_path / "sessions" / "local_server.json"
+    saved = tmp_path / "settings" / "local_server.json"
+    assert not (tmp_path / "sessions" / "local_server.json").exists()
     assert saved.stat().st_mode & 0o777 == 0o600
 
     with TestClient(make_app(tmp_path)) as client:

@@ -1,7 +1,7 @@
 """The local OpenAI-compatible server the `localhost` backend talks to, as set
 from the UI (vLLM, llama.cpp, LM Studio, Ollama's /v1).
 
-Saved in <sessions_dir>/local_server.json, readable only by its owner, so
+Saved in <settings_dir>/local_server.json, readable only by its owner, so
 it survives a restart:
 
     {"base_url": "http://localhost:11434/v1", "api_key": null}
@@ -17,8 +17,8 @@ FILE = "local_server.json"
 
 
 class LocalServerStore:
-    def __init__(self, base_dir: Path) -> None:
-        self._path = base_dir / FILE
+    def __init__(self, settings_dir: Path) -> None:
+        self._path = settings_dir / FILE
 
     def get(self) -> tuple[str, str | None] | None:
         """The saved (base_url, api_key), or None."""

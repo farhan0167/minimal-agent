@@ -77,6 +77,7 @@ class Settings(BaseSettings):
 
     # --- Session persistence -----------------------------------------------
     SESSIONS_DIR: str = Field(default=".minimal_agent/sessions")
+    SETTINGS_DIR: str = Field(default=".minimal_agent")
 
     def api_key_for(self, backend: Backend) -> Optional[str]:
         """The key for *backend*: LLM_BACKEND_API_KEY for the active
