@@ -449,7 +449,7 @@ async def test_load_session_rebuilds_prompt_fresh(tmp_path):
     assert "gathered 2" in loaded.context.get_messages()[0].content
 
 
-async def test_load_session_rejects_different_model(tmp_path):
+async def test_load_session_keeps_the_sessions_model(tmp_path):
     ws = tmp_path / "ws"
     ws.mkdir()
     base = tmp_path / "sessions"
@@ -458,8 +458,9 @@ async def test_load_session_rejects_different_model(tmp_path):
     ).create_session()
 
     other = _make_factory_agent(workspace_root=ws, model="other-model", base_dir=base)
-    with pytest.raises(SessionConfigMismatchError, match="model"):
-        await other.load_session(created.session_id)
+    loaded = await other.load_session(created.session_id)
+
+    assert loaded.model == created.model
 
 
 async def test_load_session_rejects_different_workspace(tmp_path):

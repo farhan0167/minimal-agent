@@ -27,6 +27,11 @@ export interface SendMessageRequest {
    *  reasoning config. Ignored when the message joins a run already going. */
   reasoning?: boolean;
   effort?: ReasoningEffort;
+  /** Together: switch the session to this model, from the run this message
+   *  starts (or the next one, when it joins a run already going). The server
+   *  answers 400 for a backend it has no key for. */
+  backend?: string;
+  model?: string;
 }
 
 /**

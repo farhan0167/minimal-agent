@@ -19,6 +19,7 @@ from ..llm.types import ToolCall
 
 if TYPE_CHECKING:
     from ..agent.view import SessionView
+    from ..llm import LLM
 
 
 class Permission(StrEnum):
@@ -86,3 +87,6 @@ class ToolContext:
     # finishes, with status SUSPENDED. Shared by every call in the run;
     # see Agent.run(suspend=...).
     suspend: asyncio.Event = field(default_factory=asyncio.Event)
+    # The LLM this run is on: the agent's own, or the one the run was given
+    # (Agent.run(llm=...)). spawn_agents runs its sub-agents on it.
+    llm: Optional["LLM"] = field(default=None)

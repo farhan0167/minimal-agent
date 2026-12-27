@@ -3,8 +3,9 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
+from ..config import Backend
 from ..llm.types import ReasoningEffort
 from ..sessions import PendingItem
 
@@ -56,9 +57,72 @@ class SendMessageRequest(BaseModel):
         description="Send the same key twice and the message is queued once; "
         "the repeat returns the first item_id.",
     )
+    backend: Backend | None = Field(
+        default=None,
+        description="With model: switch the session to this backend, one of "
+        "GET /config's backends. Applies from the run this message starts, "
+        "or from the next run when it joins one already going.",
+    )
+    model: str | None = Field(
+        default=None,
+        description="With backend: the model to switch the session to.",
+    )
+
+    @model_validator(mode="after")
+    def _backend_with_model(self) -> "SendMessageRequest":
+        if (self.backend is None) != (self.model is None):
+            raise ValueError("backend and model go together")
+        return self
+
+
+class SessionDefaultRequest(BaseModel):
+    backend: Backend = Field(description="One of GET /config's backends.")
+    model: str = Field(min_length=1)
+
+
+class LocalServerRequest(BaseModel):
+    base_url: str = Field(
+        description="The server's OpenAI-compatible root, such as "
+        "http://localhost:11434/v1 for Ollama."
+    )
+    api_key: str | None = Field(
+        default=None,
+        description="For servers that need one. Null keeps the saved key; an "
+        "empty string removes it.",
+    )
+
+    @model_validator(mode="after")
+    def _http_url(self) -> "LocalServerRequest":
+        self.base_url = self.base_url.strip().rstrip("/")
+        if not self.base_url.startswith(("http://", "https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return self
 
 
 # --- Responses ---
+
+
+class LocalServerInfo(BaseModel):
+    """The local server the `localhost` backend talks to. The key itself is
+    never sent back."""
+
+    base_url: str
+    has_api_key: bool
+
+
+class LocalServerSaved(LocalServerInfo):
+    models: list[str] = Field(description="What the server said it serves.")
+
+
+class SessionDefault(BaseModel):
+    """The model an agent's new sessions start on."""
+
+    backend: str
+    model: str
+    saved: bool = Field(
+        description="True when set from Settings; false when it is the "
+        "agent's own LLM, as built in code."
+    )
 
 
 class AgentInfo(BaseModel):
@@ -67,9 +131,10 @@ class AgentInfo(BaseModel):
     name: str
     display_name: str
     workspace_root: str | None = None
-    model: str
+    model: str = Field(description="The agent's own LLM, as built in code.")
     backend: str
     tools: list[str]
+    session_default: SessionDefault
 
 
 class ConfigResponse(BaseModel):
@@ -80,6 +145,14 @@ class ConfigResponse(BaseModel):
     default_agent: str | None = Field(
         default=None,
         description="Set when exactly one agent is registered.",
+    )
+    backends: list[str] = Field(
+        description="Backends a session can switch to: the agents' own, any "
+        "other with an API key in the server's environment, and localhost "
+        "once a local server is set.",
+    )
+    local_server: LocalServerInfo | None = Field(
+        default=None, description="Set from Settings; null when none is."
     )
 
 

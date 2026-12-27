@@ -44,11 +44,8 @@ def _close_run(session, calls=1) -> None:
     )
 
 
-def _load(session_id, tmp_path, **overrides):
-    """Helper to load a session with default model/backend."""
-    defaults = dict(model=_MODEL, backend=_BACKEND)
-    defaults.update(overrides)
-    return SessionManager(base_dir=tmp_path).load_session(session_id, **defaults)
+def _load(session_id, tmp_path, **kwargs):
+    return SessionManager(base_dir=tmp_path).load_session(session_id, **kwargs)
 
 
 def _report_usage(session, usage: Usage) -> None:
@@ -116,30 +113,24 @@ def test_load_preserves_model_and_backend(tmp_path):
     assert loaded.backend == _BACKEND
 
 
-def test_load_rejects_different_model(tmp_path):
+def test_set_model_saves_the_choice(tmp_path):
     session = _create(tmp_path)
-    sid = session.session_id
 
-    with pytest.raises(SessionConfigMismatchError, match="model"):
-        _load(sid, tmp_path, model="claude-3-opus")
+    session.set_model(backend="openrouter", model="qwen/qwen3-coder")
+
+    loaded = _load(session.session_id, tmp_path)
+    assert loaded.backend == "openrouter"
+    assert loaded.model == "qwen/qwen3-coder"
 
 
-def test_load_rejects_different_backend(tmp_path):
+def test_set_model_to_the_same_choice_leaves_session_json_alone(tmp_path):
     session = _create(tmp_path)
-    sid = session.session_id
+    meta_path = session.session_dir / "session.json"
+    before = meta_path.read_text()
 
-    with pytest.raises(SessionConfigMismatchError, match="backend"):
-        _load(sid, tmp_path, backend="anthropic")
+    session.set_model(backend=session.backend, model=session.model)
 
-
-def test_load_rejects_both_mismatched(tmp_path):
-    session = _create(tmp_path)
-    sid = session.session_id
-
-    with pytest.raises(SessionConfigMismatchError) as exc_info:
-        _load(sid, tmp_path, model="other-model", backend="anthropic")
-    assert "model" in str(exc_info.value)
-    assert "backend" in str(exc_info.value)
+    assert meta_path.read_text() == before
 
 
 def test_usage_accumulates_from_call_response_events(tmp_path):
@@ -477,7 +468,7 @@ def test_load_session_rejects_a_different_context_cls(tmp_path):
     )
 
     with pytest.raises(SessionConfigMismatchError) as exc:
-        manager.load_session(created.session_id, model=_MODEL, backend=_BACKEND)
+        manager.load_session(created.session_id)
 
     msg = str(exc.value)
     assert "_SubContext" in msg and "minimal_agent.agent.context.Context" in msg

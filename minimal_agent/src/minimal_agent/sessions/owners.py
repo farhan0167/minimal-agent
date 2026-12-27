@@ -48,10 +48,14 @@ def load_agent_name(manager: SessionManager, session_id: str) -> str:
 
 
 async def create_session(
-    agents: dict[str, Agent], agent_name: str | None
+    agents: dict[str, Agent],
+    agent_name: str | None,
+    *,
+    backend: str | None = None,
+    model: str | None = None,
 ) -> tuple[str, Session]:
     name, agent = resolve_agent(agents, agent_name)
-    session = await agent.create_session()
+    session = await agent.create_session(backend=backend, model=model)
     save_agent_name(agent.session_manager, session.session_id, name)
     return name, session
 

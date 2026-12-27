@@ -77,6 +77,14 @@ class Settings(BaseSettings):
 
     # --- Session persistence -----------------------------------------------
     SESSIONS_DIR: str = Field(default=".minimal_agent/sessions")
+    SETTINGS_DIR: str = Field(default=".minimal_agent")
+
+    def api_key_for(self, backend: Backend) -> Optional[str]:
+        """The key for *backend*: LLM_BACKEND_API_KEY for the active
+        backend, the conventional per-provider variable for any other."""
+        if backend == self.LLM_BACKEND:
+            return self.LLM_BACKEND_API_KEY
+        return getattr(self, _BACKEND_FALLBACK_KEYS[backend], None)
 
     @model_validator(mode="after")
     def _resolve_api_key(self) -> "Settings":

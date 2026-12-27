@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { CreateSessionRequest, Session } from "../types/session";
 import * as sessionsApi from "../api/sessions";
 import { removeSessionTitle } from "../lib/session-titles";
+import type { ModelChoice } from "./use-chat-runtime";
 
 const ACTIVE_SESSION_KEY = "minimal-agent.active-session";
 const SESSION_PATH = /^\/session\/([^/]+)\/?$/;
@@ -33,6 +34,9 @@ interface UseSessionsReturn {
   createSession: (req: CreateSessionRequest) => Promise<Session>;
   selectSession: (sessionId: string) => void;
   removeSession: (sessionId: string) => Promise<void>;
+  /** Show a session on the model a message just switched it to, without
+   *  reloading the list. */
+  setSessionModel: (sessionId: string, choice: ModelChoice) => void;
   refresh: () => Promise<void>;
 }
 
@@ -111,6 +115,15 @@ export function useSessions(): UseSessionsReturn {
     [activeSessionId],
   );
 
+  const setSessionModel = useCallback(
+    (sessionId: string, choice: ModelChoice) => {
+      setSessions((prev) =>
+        prev.map((s) => (s.session_id === sessionId ? { ...s, ...choice } : s)),
+      );
+    },
+    [],
+  );
+
   return {
     sessions,
     activeSession,
@@ -119,6 +132,7 @@ export function useSessions(): UseSessionsReturn {
     createSession,
     selectSession,
     removeSession,
+    setSessionModel,
     refresh,
   };
 }

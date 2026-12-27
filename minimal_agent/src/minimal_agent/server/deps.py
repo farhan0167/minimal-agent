@@ -7,7 +7,10 @@ includes the routers); they reach its instance state through request.app.
 from fastapi import Request
 
 from ..agent import Agent, SessionManager
+from ..llm import LLMRegistry
 from ..sessions import SessionClient
+from .local_server import LocalServerStore
+from .session_defaults import SessionDefaults
 
 
 def get_agents(request: Request) -> dict[str, Agent]:
@@ -20,3 +23,15 @@ def get_manager(request: Request) -> SessionManager:
 
 def get_client(request: Request) -> SessionClient:
     return request.app.client
+
+
+def get_llms(request: Request) -> LLMRegistry:
+    return request.app.llms
+
+
+def get_session_defaults(request: Request) -> SessionDefaults:
+    return request.app.session_defaults
+
+
+def get_local_server(request: Request) -> LocalServerStore:
+    return request.app.local_server

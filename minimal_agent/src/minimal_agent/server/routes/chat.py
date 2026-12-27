@@ -15,6 +15,7 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sse_starlette.sse import EventSourceResponse
 
+from ...llm import BackendUnavailableError
 from ...llm.types import ContentPart, ImagePart, ImageUrl, TextPart
 from ...sessions import (
     ApprovalNotFoundError,
@@ -102,7 +103,8 @@ async def send_message_route(
 ):
     """Queue a message. If the agent is working, it sees the message once
     its current tool calls finish; otherwise it starts a run. The reply
-    comes on GET /sessions/{id}/events."""
+    comes on GET /sessions/{id}/events. A backend the server can't build
+    is refused with 400."""
     content = _message_content(req)
     try:
         item_id = await client.send(
@@ -111,9 +113,13 @@ async def send_message_route(
             dedupe_key=req.dedupe_key,
             reasoning=req.reasoning,
             effort=req.effort,
+            backend=req.backend,
+            model=req.model,
         )
     except SessionNotFoundError as e:
         raise _not_found() from e
+    except BackendUnavailableError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     return SendMessageResponse(item_id=item_id)
 
 

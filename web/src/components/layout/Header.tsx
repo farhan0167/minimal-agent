@@ -1,12 +1,14 @@
+import { useState } from "react";
 import type { Session } from "../../types/session";
 import { formatTokens } from "../../lib/format";
-import { Bot, Moon, Sun } from "lucide-react";
+import { Bot, Moon, Settings, Sun } from "lucide-react";
 import { useTheme } from "../../hooks/use-theme";
 import { THEMES } from "../../themes";
 import { Button } from "../ui/Button";
 import { Badge } from "../ui/Badge";
 import { Select } from "../ui/Field";
 import { Text } from "../ui/Text";
+import { SettingsDialog } from "../settings/SettingsDialog";
 
 interface HeaderProps {
   session: Session | null;
@@ -45,6 +47,23 @@ function ThemeControls() {
   );
 }
 
+function SettingsButton() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button
+        variant="icon"
+        onClick={() => setOpen(true)}
+        title="Settings"
+        aria-label="Settings"
+      >
+        <Settings className="w-4 h-4" />
+      </Button>
+      <SettingsDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
 export function Header({ session }: HeaderProps) {
   if (!session) {
     return (
@@ -52,7 +71,10 @@ export function Header({ session }: HeaderProps) {
         <Text variant="prose" as="h1" muted className="text-sm font-medium">
           minimal-agent
         </Text>
-        <ThemeControls />
+        <div className="flex items-center gap-2">
+          <ThemeControls />
+          <SettingsButton />
+        </div>
       </header>
     );
   }
@@ -76,6 +98,7 @@ export function Header({ session }: HeaderProps) {
           </Text>
         )}
         <ThemeControls />
+        <SettingsButton />
       </div>
     </header>
   );

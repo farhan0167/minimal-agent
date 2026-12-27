@@ -3,15 +3,19 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from ...agent import SessionManager, SessionMeta
+from ...config import Backend
+from ...llm import LLMRegistry
 from ...sessions import (
     SessionBusyError,
     SessionClient,
     SessionNotFoundError,
     UnknownAgentError,
 )
-from ...sessions.owners import load_agent_name
-from ..deps import get_client, get_manager
+from ...sessions.owners import load_agent_name, resolve_agent
+from ..deps import get_client, get_llms, get_manager, get_session_defaults
 from ..schemas import CreateSessionRequest, SessionListResponse, SessionResponse
+from ..service import session_default
+from ..session_defaults import SessionDefaults
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -43,9 +47,19 @@ async def create_session_route(
     req: CreateSessionRequest,
     client: SessionClient = Depends(get_client),
     manager: SessionManager = Depends(get_manager),
+    llms: LLMRegistry = Depends(get_llms),
+    defaults: SessionDefaults = Depends(get_session_defaults),
 ):
+    """The session starts on the model Settings saved for its agent, if
+    any, else on the agent's own LLM."""
     try:
-        session_id = await client.create(req.agent)
+        name, agent = resolve_agent(client.agents, req.agent)
+        start = session_default(name, agent, defaults, llms)
+        session_id = await client.create(
+            name,
+            backend=Backend(start.backend) if start.saved else None,
+            model=start.model if start.saved else None,
+        )
     except UnknownAgentError as e:
         # No name on a multi-agent App is a malformed request; a name that
         # isn't registered is a missing resource.

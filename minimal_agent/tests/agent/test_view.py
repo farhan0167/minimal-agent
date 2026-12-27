@@ -126,9 +126,7 @@ class TestStateDir:
         session = manager.create_session(model="test-model", backend="openai")
         (session.context.session.state_dir / "notes.md").write_text("- remember this\n")
 
-        loaded = manager.load_session(
-            session.session_id, model="test-model", backend="openai"
-        )
+        loaded = manager.load_session(session.session_id)
 
         notes = loaded.context.session.state_dir / "notes.md"
         assert notes.read_text() == "- remember this\n"

@@ -27,7 +27,11 @@ _SUB_AGENT_PROMPT_PATH = Path(__file__).resolve().parent / "sub_agent.md"
 
 
 class SpawnAgents(BaseTool[SpawnAgentsInput, str]):
-    """Spawn concurrent sub-agents, each with its own context and tool set."""
+    """Spawn concurrent sub-agents, each with its own context and tool set.
+
+    Sub-agents run on the calling run's LLM (ToolContext.llm), so they follow
+    the model picked for the session; `llm` is for a bare ToolContext.
+    """
 
     name = "spawn_agents"
     input_schema = SpawnAgentsInput
@@ -66,7 +70,7 @@ class SpawnAgents(BaseTool[SpawnAgentsInput, str]):
         from ....agent import Agent
 
         agent = Agent(
-            llm=self._llm,
+            llm=ctx.llm or self._llm,
             tools=self._resolve_tools(spec.tools),
             prompt=_SUB_AGENT_PROMPT_PATH.read_text().format(task=spec.task),
             max_turns=spec.max_turns,

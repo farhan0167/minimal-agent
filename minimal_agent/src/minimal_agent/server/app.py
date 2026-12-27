@@ -25,8 +25,11 @@ from starlette.types import Scope
 
 from ..agent import Agent, SessionManager
 from ..config import settings
+from ..llm import LLMRegistry
 from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
+from .local_server import LocalServerStore
 from .routes import api_router
+from .session_defaults import SessionDefaults
 
 _STATIC_DIR = Path(__file__).parent / "static"
 
@@ -73,12 +76,22 @@ class App(FastAPI):
     lifespan can use it too. One process per sessions folder: a second
     process on the same folder fails at startup with FolderInUseError.
 
+    Each session runs on its own model, which a message can switch to any
+    backend in `app.llms.backends()`: the agents' own, and any other with
+    an API key in the environment. A new session starts on the model saved
+    for its agent in `app.session_defaults` (set from the UI's Settings),
+    else on its agent's LLM. The `localhost` backend talks to the server
+    saved in `app.local_server`, also set from Settings.
+
     Args:
         agents: A single Agent, or a dict mapping names to Agents. Names
             appear in the UI's agent picker and in the per-session sidecar.
         sessions_dir: Where sessions are stored. Every registered agent is
             rebound to one SessionManager here, so all sessions live in a
             single consistent store. Defaults to settings.SESSIONS_DIR.
+        settings_dir: Where settings set from the UI are saved
+            (session_defaults.json, local_server.json). Defaults to
+            settings.SETTINGS_DIR.
         **fastapi_kwargs: Passed through to FastAPI (title, version,
             lifespan, ...).
     """
@@ -88,6 +101,7 @@ class App(FastAPI):
         *,
         agents: Agent | dict[str, Agent],
         sessions_dir: str | Path | None = None,
+        settings_dir: str | Path | None = None,
         **fastapi_kwargs,
     ) -> None:
         fastapi_kwargs.setdefault("title", "minimal-agent")
@@ -118,6 +132,12 @@ class App(FastAPI):
         # listable and resumable through this App.
         for agent in self.agents.values():
             agent.session_manager = self.session_manager
+        self.llms = LLMRegistry(agent.llm for agent in self.agents.values())
+        settings_path = Path(settings_dir or settings.SETTINGS_DIR)
+        self.session_defaults = SessionDefaults(settings_path)
+        self.local_server = LocalServerStore(settings_path)
+        if (saved := self.local_server.get()) is not None:
+            self.llms.set_local_server(*saved)
 
         self.include_router(api_router, prefix="/api")
         self._ui_mounted = False
@@ -133,8 +153,12 @@ class App(FastAPI):
     async def _run_agents(self):
         inbox = LocalInbox(self.session_manager.base_dir)
         try:
-            self._client = SessionClient(self.agents, inbox, MemoryFeed())
-            async with LocalWorker(self.agents, inbox, self._client.feed):
+            self._client = SessionClient(
+                self.agents, inbox, MemoryFeed(), llms=self.llms
+            )
+            async with LocalWorker(
+                self.agents, inbox, self._client.feed, llms=self.llms
+            ):
                 yield
         finally:
             self._client = None

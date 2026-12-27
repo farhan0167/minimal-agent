@@ -5,9 +5,12 @@ from importlib.metadata import PackageNotFoundError, version
 from fastapi import APIRouter, Depends
 
 from ...agent import Agent
-from ..deps import get_agents
-from ..schemas import AgentInfo, ConfigResponse
-from ..service import display_name
+from ...llm import LLMRegistry
+from ..deps import get_agents, get_llms, get_local_server, get_session_defaults
+from ..local_server import LocalServerStore
+from ..schemas import AgentInfo, ConfigResponse, LocalServerInfo
+from ..service import display_name, session_default
+from ..session_defaults import SessionDefaults
 
 router = APIRouter(tags=["config"])
 
@@ -20,7 +23,13 @@ def _version() -> str:
 
 
 @router.get("/config", response_model=ConfigResponse)
-async def get_config(agents: dict[str, Agent] = Depends(get_agents)):
+async def get_config(
+    agents: dict[str, Agent] = Depends(get_agents),
+    llms: LLMRegistry = Depends(get_llms),
+    defaults: SessionDefaults = Depends(get_session_defaults),
+    local_server: LocalServerStore = Depends(get_local_server),
+):
+    saved = local_server.get()
     return ConfigResponse(
         version=_version(),
         agents=[
@@ -33,8 +42,15 @@ async def get_config(agents: dict[str, Agent] = Depends(get_agents)):
                 model=agent.llm.model,
                 backend=str(agent.llm.backend),
                 tools=[t.name for t in agent.tools],
+                session_default=session_default(name, agent, defaults, llms),
             )
             for name, agent in agents.items()
         ],
         default_agent=next(iter(agents)) if len(agents) == 1 else None,
+        backends=[str(backend) for backend in llms.backends()],
+        local_server=(
+            LocalServerInfo(base_url=saved[0], has_api_key=saved[1] is not None)
+            if saved
+            else None
+        ),
     )
