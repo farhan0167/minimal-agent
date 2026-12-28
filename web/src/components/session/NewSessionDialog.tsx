@@ -1,20 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import type { CreateSessionRequest, Session } from "../../types/session";
 import { type ServerConfig, getConfig } from "../../api/config";
-import { FolderOpen, Plus } from "lucide-react";
+import { Plus } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Badge } from "../ui/Badge";
 import { Dialog } from "../ui/Dialog";
 import { Select } from "../ui/Field";
 import { Surface } from "../ui/Surface";
-import { Text } from "../ui/Text";
 
 interface NewSessionDialogProps {
   onCreate: (req: CreateSessionRequest) => Promise<Session>;
 }
 
 /**
- * "New Session" is zero-friction: the workspace, model, and backend are
+ * "New Session" is zero-friction: the model and backend are
  * facts of the server's agent (fetched from /config), not user input. The
  * model is where new sessions start (Settings), not necessarily the agent's
  * own.
@@ -114,12 +113,6 @@ export function NewSessionDialog({ onCreate }: NewSessionDialogProps) {
           {/* Read-only facts of the selected agent — fixed by the server */}
           {selectedAgent && (
             <Surface variant="composer" className="flex flex-col gap-2 px-3 py-2.5">
-              <Text variant="code" as="div" className="flex items-center gap-1.5">
-                <FolderOpen className="w-3 h-3 shrink-0" />
-                <span className="truncate">
-                  {selectedAgent.workspace_root ?? "no workspace"}
-                </span>
-              </Text>
               <div className="flex flex-wrap gap-1">
                 <Badge variant="neutral">{selectedAgent.session_default.model}</Badge>
                 <Badge variant="accent">{selectedAgent.session_default.backend}</Badge>

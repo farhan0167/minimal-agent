@@ -8,7 +8,6 @@ import hashlib
 import os
 import socket
 from html.parser import HTMLParser
-from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
@@ -130,7 +129,6 @@ agent = Agent(
         Hostname(),
     ],
     prompt=PROMPT,
-    workspace_root=Path.cwd(),
 )
 
 app = App(agents=agent, database=DATABASE_URL)

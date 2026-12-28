@@ -2,7 +2,15 @@
 
 from pathlib import Path
 
-from minimal_agent import LLM, Agent, Session, SessionManager, settings
+from minimal_agent import (
+    LLM,
+    Agent,
+    LocalFiles,
+    LocalShell,
+    Session,
+    SessionManager,
+    settings,
+)
 from minimal_agent.agent import SessionConfigMismatchError
 from minimal_agent.tools.builtin import (
     AskUser,
@@ -30,24 +38,13 @@ def _build_agent(workspace: Path) -> Agent:
         max_retries=settings.OPENAI_MAX_RETRIES,
     )
 
-    read_timestamps: dict[str, float] = {}
-
     builtin_tools = [
-        ReadFile(
-            workspace_root=workspace,
-            read_timestamps=read_timestamps,
-        ),
-        EditFile(
-            workspace_root=workspace,
-            read_timestamps=read_timestamps,
-        ),
-        WriteFile(
-            workspace_root=workspace,
-            read_timestamps=read_timestamps,
-        ),
-        RunShell(workspace_root=workspace),
-        Grep(workspace_root=workspace),
-        Glob(workspace_root=workspace),
+        ReadFile(),
+        EditFile(),
+        WriteFile(),
+        RunShell(),
+        Grep(),
+        Glob(),
         WebSearch(),
         WebExtract(),
     ]
@@ -55,16 +52,14 @@ def _build_agent(workspace: Path) -> Agent:
     # Build a name→tool map so SpawnAgents can resolve sub-agent tool sets.
     tools_by_name = {t.name: t for t in builtin_tools}
 
-    spawn_agents = SpawnAgents(
-        llm=llm,
-        available_tools=tools_by_name,
-        workspace_root=workspace,
-    )
+    spawn_agents = SpawnAgents(llm=llm, available_tools=tools_by_name)
 
     return Agent(
         llm=llm,
         tools=[*builtin_tools, spawn_agents, AskUser()],
-        workspace_root=workspace,
+        files=lambda session_id: LocalFiles(workspace),
+        shell=lambda session_id: LocalShell(workspace),
+        skills_from=workspace,
         session_manager=SessionManager(base_dir=Path(settings.SESSIONS_DIR)),
     )
 
@@ -74,7 +69,7 @@ async def _pick_session(agent: Agent) -> Session | None:
 
     Sessions are created and resumed through the agent's factories, so
     they always carry the agent's identity (system prompt, settings,
-    persisted workspace).
+    files and shell).
     """
     sessions = await agent.session_manager.list_sessions()
 

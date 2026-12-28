@@ -12,7 +12,6 @@ export interface SessionDefault {
 export interface AgentConfig {
   name: string;
   display_name: string;
-  workspace_root: string | null;
   /** The agent's own LLM, as built in code. */
   model: string;
   backend: string;

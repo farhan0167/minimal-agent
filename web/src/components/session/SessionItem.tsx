@@ -1,7 +1,7 @@
 import type { Session } from "../../types/session";
 import { formatTimestamp } from "../../lib/format";
 import { useSessionTitle } from "../../lib/session-titles";
-import { Trash2, FolderOpen } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Badge } from "../ui/Badge";
 import { Text } from "../ui/Text";
@@ -72,16 +72,6 @@ export function SessionItem({
           >
             {title}
           </Text>
-
-          <span
-            className="flex items-center gap-1 text-[10px] text-app-fg-muted truncate mt-0.5
-            bg-app-hover rounded px-1.5 py-0.5 font-mono"
-          >
-            <FolderOpen className="w-3 h-3 shrink-0" />
-            <span className="truncate">
-              {session.workspace_root ?? "no workspace"}
-            </span>
-          </span>
 
           {/* Agent, model & backend tags */}
           <span className="flex flex-wrap gap-1 mt-1.5">
