@@ -12,20 +12,18 @@ Run-level facts live on the run record, not repeated per call — the record
 tree (run → call) mirrors the span tree an OTel exporter builds. See
 [.claude/specifications/run-scoped-audit-record.md](../.claude/specifications/run-scoped-audit-record.md).
 
-Sinks are best-effort: file-system failures warn and swallow — the run
-continues, the trail degrades. The emitter catches anything that still
-escapes. Nothing here is ever read back into a model request.
+Each sink writes to one scope's `Recording`, so the same sinks record to
+files or to a database. Sinks are best-effort: a failed write warns and is
+dropped — the run continues, the trail degrades. The emitter catches
+anything that still escapes. Nothing here is ever read back into a model
+request.
 
 See
 [.claude/specifications/observability.md](../.claude/specifications/observability.md).
 """
 
-import hashlib
-import json
 import logging
-import os
 from dataclasses import asdict
-from pathlib import Path
 
 from ..events import (
     CallRequest,
@@ -36,6 +34,7 @@ from ..events import (
     RunStart,
 )
 from ..llm.types import Message
+from .storage import Log, Recording
 
 logger = logging.getLogger(__name__)
 
@@ -59,27 +58,17 @@ _AUDIT_ONLY: dict[EventType, set[str]] = {
 }
 
 
-def _append_line(path: Path, record: dict) -> None:
-    """Best-effort JSONL append — an unwritable file degrades the trail,
-    never the run."""
-    try:
-        with open(path, "a") as f:
-            f.write(json.dumps(record, separators=(",", ":")) + "\n")
-    except OSError:
-        logger.warning("cannot append to %s; event dropped", path, exc_info=True)
-
-
 class TraceSink:
     """Writes every envelope as one line of `events.jsonl` — the timeline."""
 
-    def __init__(self, session_dir: Path) -> None:
-        self._path = session_dir / "events.jsonl"
+    def __init__(self, recording: Recording) -> None:
+        self._recording = recording
 
     def handle(self, env: Envelope) -> None:
         drop = _AUDIT_ONLY.get(env.event.type, set())
         payload = {k: v for k, v in asdict(env.event).items() if k not in drop}
-        _append_line(
-            self._path,
+        self._recording.append(
+            Log.EVENTS,
             {
                 "v": env.v,
                 "ts": env.ts,
@@ -89,45 +78,6 @@ class TraceSink:
                 "payload": payload,
             },
         )
-
-
-class BlobStore:
-    """Content-addressed, write-once files in a `blobs/` directory.
-
-    One instance is shared by every scope in a session (children reuse the
-    session root's store), so identical content — tool schemas, prompt
-    fragments — is written once per session, not once per scope. The
-    in-memory ref cache makes repeat puts of the same text cost one hash
-    and zero I/O.
-    """
-
-    def __init__(self, blobs_dir: Path) -> None:
-        self._dir = blobs_dir
-        self._known: set[str] = set()
-
-    def put(self, text: str) -> str:
-        digest = hashlib.sha256(text.encode()).hexdigest()
-        ref = f"sha256:{digest}"
-        if ref in self._known:
-            return ref
-        try:
-            self._dir.mkdir(exist_ok=True)
-            path = self._dir / digest
-            if not path.exists():
-                # Temp + rename: a crash mid-write must not leave a torn
-                # blob at the final name — the exists() check would then
-                # skip the rewrite forever.
-                tmp = self._dir / f".{digest}.tmp"
-                tmp.write_text(text)
-                os.replace(tmp, path)
-            self._known.add(ref)
-        except OSError:
-            logger.warning(
-                "cannot write blob under %s; reference may dangle",
-                self._dir,
-                exc_info=True,
-            )
-        return ref
 
 
 class RunLogSink:
@@ -149,9 +99,8 @@ class RunLogSink:
     The tool schemas and system prompt are blob-interned once, at the open row.
     """
 
-    def __init__(self, scope_dir: Path, *, blobs: BlobStore | None = None) -> None:
-        self._path = scope_dir / "runs.jsonl"
-        self._blobs = blobs if blobs is not None else BlobStore(scope_dir / "blobs")
+    def __init__(self, recording: Recording) -> None:
+        self._recording = recording
 
     def handle(self, env: Envelope) -> None:
         if isinstance(env.event, RunStart):
@@ -160,8 +109,8 @@ class RunLogSink:
             self._append_close(env, env.event)
 
     def _append_open(self, env: Envelope, e: RunStart) -> None:
-        _append_line(
-            self._path,
+        self._recording.append(
+            Log.RUNS,
             {
                 "v": _RUN_RECORD_VERSION,
                 "run_id": env.run_id,
@@ -169,9 +118,9 @@ class RunLogSink:
                 "ts_start": env.ts,
                 "model": e.model,
                 "backend": e.backend,
-                "tools": self._blobs.put(e.tools_json),
+                "tools": self._recording.put_blob(e.tools_json),
                 "system_prompt": (
-                    self._blobs.put(e.system_prompt)
+                    self._recording.put_blob(e.system_prompt)
                     if e.system_prompt is not None
                     else None
                 ),
@@ -180,8 +129,8 @@ class RunLogSink:
         )
 
     def _append_close(self, env: Envelope, e: RunEnd) -> None:
-        _append_line(
-            self._path,
+        self._recording.append(
+            Log.RUNS,
             {
                 "v": _RUN_RECORD_VERSION,
                 "run_id": env.run_id,
@@ -211,16 +160,15 @@ class CallLogSink:
     one blob and ten refs.
     """
 
-    def __init__(self, scope_dir: Path, *, blobs: BlobStore | None = None) -> None:
-        self._path = scope_dir / "calls.jsonl"
-        self._blobs = blobs if blobs is not None else BlobStore(scope_dir / "blobs")
+    def __init__(self, recording: Recording) -> None:
+        self._recording = recording
 
     def handle(self, env: Envelope) -> None:
         if not isinstance(env.event, CallRequest):
             return
         e = env.event
-        _append_line(
-            self._path,
+        self._recording.append(
+            Log.CALLS,
             {
                 "v": _CALL_RECORD_VERSION,
                 "call_id": env.call_id,
@@ -247,5 +195,5 @@ class CallLogSink:
         if isinstance(entry, Message):
             # The same canonical serialization hash_messages() consumes, so
             # the replayed bytes hash to the recorded assembled_sha256.
-            return {"blob": self._blobs.put(entry.model_dump_json())}
+            return {"blob": self._recording.put_blob(entry.model_dump_json())}
         return list(entry)

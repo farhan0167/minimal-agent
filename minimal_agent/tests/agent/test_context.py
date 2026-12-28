@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from minimal_agent.agent import FileStorage, Recording
 from minimal_agent.agent.context import Context, _merge_into_user
 from minimal_agent.agent.message_store import MessageStore
 from minimal_agent.agent.scope import NullScope
@@ -310,7 +311,8 @@ async def test_raising_source_skipped_others_injected():
 
 
 async def test_injected_content_never_persisted(tmp_path):
-    store = MessageStore(path=tmp_path / "messages.jsonl")
+    recording = Recording(FileStorage(tmp_path), "s1")
+    store = MessageStore(save=recording.save_message)
     src = _LiveSource(placement=Placement.RUN)
     ctx = _live_context(src, store=store)
     ctx.add(Message(role=Role.USER, content="hi"))
@@ -318,7 +320,7 @@ async def test_injected_content_never_persisted(tmp_path):
     await ctx.assemble()
 
     assert ctx.store.messages[-1].content == "hi"
-    on_disk = (tmp_path / "messages.jsonl").read_text()
+    on_disk = (tmp_path / "s1" / "messages.jsonl").read_text()
     assert "context name=" not in on_disk
     assert "system-reminder" not in on_disk
 
@@ -436,13 +438,13 @@ async def test_failing_source_emits_source_failed_and_call_proceeds():
     assert msgs[-1].content == "hi"  # nothing injected, call proceeds
 
 
-def _reconstruct(
+async def _reconstruct(
     stored: list[Message], req: CallRequest, system_prompt: str | None
 ) -> list[Message]:
     """The audit recipe from the spec, applied to an in-memory store.
 
     The system prompt is a run-level fact (it rides run.start, not the
-    call.request), so it's supplied here the way reconstruct_call() joins it
+    call.request), so it's supplied here the way await reconstruct_call() joins it
     from the run record."""
     msgs: list[Message] = []
     if system_prompt is not None:
@@ -496,7 +498,7 @@ async def test_round_trip_reconstruction_matches_hash(placements, stored):
     assembled = await ctx.assemble()
 
     (req,) = _call_requests(rec)
-    rebuilt = _reconstruct(ctx.store.messages, req, ctx.system_prompt)
+    rebuilt = await _reconstruct(ctx.store.messages, req, ctx.system_prompt)
     assert hash_messages(rebuilt) == req.assembled_sha256
     assert rebuilt == assembled
 

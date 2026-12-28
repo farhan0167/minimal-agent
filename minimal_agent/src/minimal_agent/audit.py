@@ -7,10 +7,12 @@ byte-exactly — what the model saw on any recorded LLM call, `session_runs()`
 joins it all into the holistic session view, and `single_run()` answers the
 same for one run without paying for the rest of the session.
 
-Every function here takes a *scope* directory: the session root or any
-`agents/<agent-id>/` directory under it — child scopes carry the identical
-artifact kit, so the same readers apply one directory down. (Blob refs are
-resolved upward: children share the session root's `blobs/`.)
+Every function here takes a `Recording`: the records of one scope, the
+session's main agent (`SessionManager.recording(session_id)`) or a
+sub-agent under it (`find_agent_scope()`). Child scopes carry the identical
+artifact kit, so the same readers apply one scope down, and every scope in
+a session shares its blobs. The readers are async because a Storage may be
+a database.
 
 Strictly read-only and never imported by request-path code (observability
 invariant 2: regeneration stays the only source of live content). It exists
@@ -22,9 +24,9 @@ See
 
 import json
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from .agent.context import _merge_into_user
+from .agent.storage import Log, Recording
 from .events import hash_messages
 from .llm.types import Message, Role
 
@@ -57,19 +59,19 @@ class CallRecordNotFoundError(LookupError):
     """No record with the requested call_id exists in calls.jsonl."""
 
 
-def read_events(session_dir: Path) -> list[dict]:
-    """The session's timeline: every envelope in events.jsonl, in emission
+async def read_events(recording: Recording) -> list[dict]:
+    """The scope's timeline: every envelope in its events log, in emission
     order. Empty for sessions predating the trace."""
-    return _read_jsonl(session_dir / "events.jsonl")
+    return await recording.read(Log.EVENTS)
 
 
-def read_call_records(session_dir: Path) -> list[dict]:
-    """The session's audit records: one dict per LLM call, in call order.
+async def read_call_records(recording: Recording) -> list[dict]:
+    """The scope's audit records: one dict per LLM call, in call order.
     Empty for sessions predating the audit log."""
-    return _read_jsonl(session_dir / "calls.jsonl")
+    return await recording.read(Log.CALLS)
 
 
-def read_run_records(session_dir: Path) -> list[dict]:
+async def read_run_records(recording: Recording) -> list[dict]:
     """The session's run records, merged: one dict per run, in run order.
 
     `runs.jsonl` holds two raw rows per run — an `open` row (fingerprint, at
@@ -78,7 +80,7 @@ def read_run_records(session_dir: Path) -> list[dict]:
     A run with only an open row (in-flight or crashed) reads `status: running`
     and still carries its full fingerprint, so its calls stay reconstructible.
     """
-    return list(_merge_run_rows(_read_jsonl(session_dir / "runs.jsonl")).values())
+    return list(_merge_run_rows(await recording.read(Log.RUNS)).values())
 
 
 def _merge_run_rows(rows: list[dict]) -> dict[str, dict]:
@@ -110,14 +112,14 @@ def _merge_run_rows(rows: list[dict]) -> dict[str, dict]:
     return merged
 
 
-def _run_records_by_id(session_dir: Path) -> dict[str, dict]:
-    """Merged runs.jsonl indexed by run_id, for joining call records to run."""
-    return _merge_run_rows(_read_jsonl(session_dir / "runs.jsonl"))
+async def _run_records_by_id(recording: Recording) -> dict[str, dict]:
+    """Merged runs log indexed by run_id, for joining call records to run."""
+    return _merge_run_rows(await recording.read(Log.RUNS))
 
 
 @dataclass(frozen=True)
 class ReconstructedCall:
-    """One LLM call's exact input, rebuilt from the session directory.
+    """One LLM call's exact input, rebuilt from the session's records.
 
     Stored messages rebuild from the transcript by range; messages a rewriting
     projection invented (an elision, a summary) rebuild by value from `blobs/`
@@ -154,7 +156,7 @@ class ReconstructedCall:
         return self.computed_sha256 == self.recorded_sha256
 
 
-def reconstruct_call(session_dir: Path, call_id: str) -> ReconstructedCall:
+async def reconstruct_call(recording: Recording, call_id: str) -> ReconstructedCall:
     """Rebuild the exact model input for one recorded call.
 
     The audit recipe: system prompt from its blob, then the projection replayed
@@ -162,29 +164,22 @@ def reconstruct_call(session_dir: Path, call_id: str) -> ReconstructedCall:
     rewritten ones read back from blobs/ by value — then injected blocks
     re-applied verbatim (framing is quoted in the record, so no framing
     constant is consulted). Raises CallRecordNotFoundError for an unknown
-    call_id and FileNotFoundError if a referenced blob is missing (a dangling
+    call_id and BlobNotFoundError if a referenced blob is missing (a dangling
     ref from a failed write).
     """
     record = next(
-        (r for r in read_call_records(session_dir) if r["call_id"] == call_id),
+        (r for r in await read_call_records(recording) if r["call_id"] == call_id),
         None,
     )
     if record is None:
-        raise CallRecordNotFoundError(
-            f"no call record {call_id!r} in {session_dir / 'calls.jsonl'}"
-        )
-    run = _run_records_by_id(session_dir).get(record["run_id"])
-    return _rebuild(session_dir, record, run, _read_stored(session_dir))
+        raise CallRecordNotFoundError(f"no call record {call_id!r} in {recording}")
+    run = (await _run_records_by_id(recording)).get(record["run_id"])
+    return await _rebuild(recording, record, run, await recording.read_messages())
 
 
-def _read_stored(session_dir: Path) -> list[Message]:
-    return [
-        Message.model_validate_json(line)
-        for line in _read_lines(session_dir / "messages.jsonl")
-    ]
-
-
-def _replay(session_dir: Path, recipe: list, stored: list[Message]) -> list[Message]:
+async def _replay(
+    recording: Recording, recipe: list, stored: list[Message]
+) -> list[Message]:
     """Replay a call record's projection recipe into the messages it names.
 
     Two entry forms, distinguished by shape rather than by record version (a
@@ -192,15 +187,14 @@ def _replay(session_dir: Path, recipe: list, stored: list[Message]) -> list[Mess
 
     - `[start, end]` — stored messages by reference, sliced from the transcript.
     - `{"blob": "sha256:…"}` — one message the model saw that the store never
-      held (a rewrite, a summary), by value from `blobs/`. Blob resolution
-      walks upward, so a rewritten call inside a child scope finds the session
-      root's store for free.
+      held (a rewrite, a summary), by value from the session's blobs, which
+      every scope in the session shares.
     """
     msgs: list[Message] = []
     for entry in recipe:
         if isinstance(entry, dict):
             msgs.append(
-                Message.model_validate_json(_read_blob(session_dir, entry["blob"]))
+                Message.model_validate_json(await recording.read_blob(entry["blob"]))
             )
         else:
             start, end = entry
@@ -208,8 +202,8 @@ def _replay(session_dir: Path, recipe: list, stored: list[Message]) -> list[Mess
     return msgs
 
 
-def _rebuild(
-    session_dir: Path, record: dict, run: dict | None, stored: list[Message]
+async def _rebuild(
+    recording: Recording, record: dict, run: dict | None, stored: list[Message]
 ) -> ReconstructedCall:
     """Apply the audit recipe to one call record against the loaded transcript.
 
@@ -245,10 +239,10 @@ def _rebuild(
         msgs.append(
             Message(
                 role=Role.SYSTEM,
-                content=_read_blob(session_dir, system_prompt_ref),
+                content=await recording.read_blob(system_prompt_ref),
             )
         )
-    msgs.extend(_replay(session_dir, recipe or [], stored))
+    msgs.extend(await _replay(recording, recipe or [], stored))
 
     offset = 1 if system_prompt_ref else 0
     inj_run = record["injected"]["run"]
@@ -272,7 +266,7 @@ def _rebuild(
         ts=record["ts"],
         model=run["model"] if run else None,
         backend=run["backend"] if run else None,
-        tools=(json.loads(_read_blob(session_dir, tools_ref)) if tools_ref else None),
+        tools=(json.loads(await recording.read_blob(tools_ref)) if tools_ref else None),
         messages=msgs,
         recorded_sha256=record["assembled_sha256"],
         computed_sha256=hash_messages(msgs),
@@ -372,16 +366,16 @@ class RunSummary:
     duration_ms: int | None
 
 
-def run_summaries(session_dir: Path) -> list[RunSummary]:
+async def run_summaries(recording: Recording) -> list[RunSummary]:
     """Every run's id and outcome, in run order — the index for `/runs`.
 
     The cheap counterpart to `session_runs()`: it reads `runs.jsonl` for the
     per-run facts and unions in any run_id seen only in `calls.jsonl` (a
     degraded run recorded without a run frame), so the index lists exactly the
     runs `single_run()` can resolve. It never reconstructs a call or resolves a
-    blob — drill into one run with `single_run(session_dir, run_id)`.
+    blob — drill into one run with `single_run(recording, run_id)`.
     """
-    records = _run_records_by_id(session_dir)
+    records = await _run_records_by_id(recording)
     summaries: dict[str, RunSummary] = {
         run_id: RunSummary(
             run_id=run_id,
@@ -396,7 +390,7 @@ def run_summaries(session_dir: Path) -> list[RunSummary]:
     }
     # Degraded runs (direct assemble(), no run frame) leave a call record but
     # no runs.jsonl row — surface them so the index matches session_runs().
-    for record in read_call_records(session_dir):
+    for record in await read_call_records(recording):
         run_id = record["run_id"]
         if run_id not in summaries:
             summaries[run_id] = RunSummary(
@@ -473,8 +467,8 @@ def _index_events(events: list[dict]) -> _EventIndex:
     return _EventIndex(run_start, run_end, responses, tools, spawns, agent_end)
 
 
-def _build_call_view(
-    session_dir: Path,
+async def _build_call_view(
+    recording: Recording,
     record: dict,
     run_record: dict | None,
     stored: list[Message],
@@ -482,7 +476,7 @@ def _build_call_view(
 ) -> CallView:
     """Expand one call record into a CallView, joining its response and tool
     activity from the event index."""
-    rebuilt = _rebuild(session_dir, record, run_record, stored)
+    rebuilt = await _rebuild(recording, record, run_record, stored)
     response = (
         stored[record["store_len"]] if record["store_len"] < len(stored) else None
     )
@@ -512,8 +506,8 @@ def _build_call_view(
     )
 
 
-def _build_run_view(
-    session_dir: Path,
+async def _build_run_view(
+    recording: Recording,
     run_id: str,
     calls: list[CallView],
     run_record: dict | None,
@@ -544,12 +538,12 @@ def _build_run_view(
         # Run-level facts resolved from the run record's blobs — the
         # tool catalog and stable system prompt the model saw all run.
         tools=(
-            json.loads(_read_blob(session_dir, record["tools"]))
+            json.loads(await recording.read_blob(record["tools"]))
             if record and record["tools"]
             else None
         ),
         system_prompt=(
-            _read_blob(session_dir, record["system_prompt"])
+            await recording.read_blob(record["system_prompt"])
             if record and record["system_prompt"]
             else None
         ),
@@ -561,7 +555,7 @@ def _build_run_view(
     )
 
 
-def session_runs(session_dir: Path) -> list[RunView]:
+async def session_runs(recording: Recording) -> list[RunView]:
     """The holistic view: every model input and output, by run and call.
 
     Joins the three artifacts — run/call frames and latencies from
@@ -573,15 +567,15 @@ def session_runs(session_dir: Path) -> list[RunView]:
     Reads the whole session; for one run, prefer `single_run()`, which does
     the same join scoped to a single run_id.
     """
-    stored = _read_stored(session_dir)
-    run_records = _run_records_by_id(session_dir)  # run_id -> runs.jsonl record
-    idx = _index_events(read_events(session_dir))
+    stored = await recording.read_messages()
+    run_records = await _run_records_by_id(recording)  # run_id -> run record
+    idx = _index_events(await read_events(recording))
 
     calls_by_run: dict[str, list[CallView]] = {}
     run_order: list[str] = []
-    for record in read_call_records(session_dir):
-        view = _build_call_view(
-            session_dir, record, run_records.get(record["run_id"]), stored, idx
+    for record in await read_call_records(recording):
+        view = await _build_call_view(
+            recording, record, run_records.get(record["run_id"]), stored, idx
         )
         run_id = record["run_id"]
         if run_id not in calls_by_run:
@@ -596,14 +590,14 @@ def session_runs(session_dir: Path) -> list[RunView]:
             run_order.append(run_id)
 
     return [
-        _build_run_view(
-            session_dir, run_id, calls_by_run[run_id], run_records.get(run_id), idx
+        await _build_run_view(
+            recording, run_id, calls_by_run[run_id], run_records.get(run_id), idx
         )
         for run_id in run_order
     ]
 
 
-def single_run(session_dir: Path, run_id: str) -> RunView | None:
+async def single_run(recording: Recording, run_id: str) -> RunView | None:
     """The holistic view for one run — the same join as `session_runs()`,
     scoped to a single run_id.
 
@@ -614,16 +608,16 @@ def single_run(session_dir: Path, run_id: str) -> RunView | None:
     for every other run — the dominant cost on a long session.
 
     Returns None when no such run exists (neither a call record nor a
-    run.start bears the id). Raises FileNotFoundError if a referenced blob is
+    run.start bears the id). Raises BlobNotFoundError if a referenced blob is
     missing (a dangling ref from a failed write), matching `session_runs()`.
     """
-    stored = _read_stored(session_dir)
-    run_record = _run_records_by_id(session_dir).get(run_id)
-    idx = _index_events(read_events(session_dir))
+    stored = await recording.read_messages()
+    run_record = (await _run_records_by_id(recording)).get(run_id)
+    idx = _index_events(await read_events(recording))
 
     calls = [
-        _build_call_view(session_dir, record, run_record, stored, idx)
-        for record in read_call_records(session_dir)
+        await _build_call_view(recording, record, run_record, stored, idx)
+        for record in await read_call_records(recording)
         if record["run_id"] == run_id
     ]
 
@@ -632,65 +626,26 @@ def single_run(session_dir: Path, run_id: str) -> RunView | None:
     if not calls and run_id not in idx.run_start and run_record is None:
         return None
 
-    return _build_run_view(session_dir, run_id, calls, run_record, idx)
+    return await _build_run_view(recording, run_id, calls, run_record, idx)
 
 
 # --- Nested agents: resolve a spawned agent's own recording scope -------------
 
 
-def find_agent_scope(session_dir: Path, agent_id: str) -> Path | None:
-    """The scope directory of a spawned agent, found by id anywhere in the
+async def find_agent_scope(recording: Recording, agent_id: str) -> Recording | None:
+    """The recording of a spawned agent, found by id anywhere in the
     session's recording tree.
 
-    A sub-agent records its whole run tree under `agents/<agent_id>/` with the
+    A sub-agent records its whole run tree in its own scope with the
     identical artifact kit, and sub-agents nest — so the target may live any
-    number of levels deep (`agents/a-X/agents/a-Y/`). This walks the tree and
-    returns the first scope whose `agent.json` bears `agent_id`, so the same
-    readers (`run_summaries`, `single_run`, `session_runs`, `reconstruct_call`)
-    apply to it directly. Returns None if no such agent exists in the session.
+    number of levels deep. The same readers (`run_summaries`, `single_run`,
+    `session_runs`, `reconstruct_call`) apply to the recording returned.
+    Returns None if no such agent exists in the session.
     """
-    stack = [session_dir]
-    while stack:
-        agents_dir = stack.pop() / "agents"
-        if not agents_dir.is_dir():
-            continue
-        for child_dir in agents_dir.iterdir():
-            if not child_dir.is_dir():
-                continue
-            meta_path = child_dir / "agent.json"
-            meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-            if meta.get("agent_id") == agent_id:
-                return child_dir
-            stack.append(child_dir)  # search this agent's own sub-agents
-    return None
+    return await recording.find_agent(agent_id)
 
 
-def read_agent_meta(scope_dir: Path) -> dict | None:
+async def read_agent_meta(recording: Recording) -> dict | None:
     """The `agent.json` for a scope (spawner, task, parentage, timestamps), or
-    None at the session root, which has no such file."""
-    meta_path = scope_dir / "agent.json"
-    return json.loads(meta_path.read_text()) if meta_path.exists() else None
-
-
-def _read_lines(path: Path) -> list[str]:
-    if not path.exists():
-        return []
-    return [line for line in path.read_text().splitlines() if line.strip()]
-
-
-def _read_jsonl(path: Path) -> list[dict]:
-    return [json.loads(line) for line in _read_lines(path)]
-
-
-def _read_blob(scope_dir: Path, ref: str) -> str:
-    """Resolve a blob ref against this scope's `blobs/` or an ancestor's.
-
-    Child scopes carry no `blobs/` of their own — they share the session
-    root's store — so resolution walks upward from the scope directory.
-    """
-    digest = ref.removeprefix("sha256:")
-    for d in (scope_dir, *scope_dir.parents):
-        path = d / "blobs" / digest
-        if path.exists():
-            return path.read_text()
-    raise FileNotFoundError(f"blob {ref!r} not found under {scope_dir} or any ancestor")
+    None at the session root, which has none."""
+    return await recording.agent_meta()

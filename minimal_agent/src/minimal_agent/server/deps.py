@@ -8,8 +8,8 @@ from fastapi import Request
 
 from ..agent import Agent, SessionManager
 from ..llm import LLMRegistry
+from ..llm.local_server import LocalServerStore
 from ..sessions import SessionClient
-from .local_server import LocalServerStore
 from .session_defaults import SessionDefaults
 
 

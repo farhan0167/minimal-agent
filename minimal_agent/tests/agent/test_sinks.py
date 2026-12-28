@@ -2,7 +2,8 @@
 
 import json
 
-from minimal_agent.agent.sinks import BlobStore, CallLogSink, RunLogSink, TraceSink
+from minimal_agent.agent import FileStorage, Recording
+from minimal_agent.agent.sinks import CallLogSink, RunLogSink, TraceSink
 from minimal_agent.audit import read_run_records
 from minimal_agent.events import (
     CallRequest,
@@ -13,6 +14,11 @@ from minimal_agent.events import (
     RunStart,
     SessionCreated,
 )
+
+
+def _recording(session_dir) -> Recording:
+    """A recording whose FileStorage session folder is session_dir."""
+    return Recording(FileStorage(session_dir.parent), session_dir.name)
 
 
 def _run_start(**overrides) -> RunStart:
@@ -70,7 +76,7 @@ def _run_records(session_dir) -> list[dict]:
 
 
 def test_trace_sink_writes_one_json_line_per_envelope(tmp_path):
-    emitter = EventEmitter(sinks=[TraceSink(tmp_path)])
+    emitter = EventEmitter(sinks=[TraceSink(_recording(tmp_path))])
 
     emitter.emit(SessionCreated())
     emitter.emit(_run_start())
@@ -82,7 +88,7 @@ def test_trace_sink_writes_one_json_line_per_envelope(tmp_path):
 
 
 def test_trace_sink_never_carries_audit_owned_fields(tmp_path):
-    emitter = EventEmitter(sinks=[TraceSink(tmp_path)])
+    emitter = EventEmitter(sinks=[TraceSink(_recording(tmp_path))])
 
     emitter.emit(_run_start())
     emitter.emit(_call_request())
@@ -101,26 +107,26 @@ def test_trace_sink_never_carries_audit_owned_fields(tmp_path):
     assert "injected!" not in raw
 
 
-# ---- BlobStore --------------------------------------------------------------
+# ---- blobs ------------------------------------------------------------------
 
 
-def test_blob_store_writes_content_addressed_file_once(tmp_path):
-    store = BlobStore(tmp_path / "blobs")
+def test_blob_is_written_content_addressed_once(tmp_path):
+    recording = _recording(tmp_path)
 
-    ref = store.put("hello")
+    ref = recording.put_blob("hello")
     assert ref.startswith("sha256:")
 
     digest = ref.removeprefix("sha256:")
     blob_path = tmp_path / "blobs" / digest
     assert blob_path.read_text() == "hello"
-    assert store.put("hello") == ref
+    assert recording.put_blob("hello") == ref
     # Write-once: exactly one file, no temp leftovers.
     assert [p.name for p in (tmp_path / "blobs").iterdir()] == [digest]
 
 
-def test_blob_store_repeat_put_does_no_io(tmp_path, monkeypatch):
-    store = BlobStore(tmp_path / "blobs")
-    ref = store.put("hello")
+def test_repeat_blob_put_does_no_io(tmp_path, monkeypatch):
+    recording = _recording(tmp_path)
+    ref = recording.put_blob("hello")
 
     def _fail(*args, **kwargs):
         raise AssertionError("unexpected I/O on repeat put")
@@ -128,20 +134,20 @@ def test_blob_store_repeat_put_does_no_io(tmp_path, monkeypatch):
     monkeypatch.setattr("pathlib.Path.write_text", _fail)
     monkeypatch.setattr("pathlib.Path.mkdir", _fail)
 
-    assert store.put("hello") == ref
+    assert recording.put_blob("hello") == ref
 
 
-def test_blob_store_distinct_content_distinct_blobs(tmp_path):
-    store = BlobStore(tmp_path / "blobs")
-    assert store.put("a") != store.put("b")
+def test_distinct_content_gets_distinct_blobs(tmp_path):
+    recording = _recording(tmp_path)
+    assert recording.put_blob("a") != recording.put_blob("b")
     assert len(list((tmp_path / "blobs").iterdir())) == 2
 
 
 # ---- RunLogSink -------------------------------------------------------------
 
 
-def test_run_log_sink_writes_open_row_at_start_and_close_row_at_end(tmp_path):
-    emitter = EventEmitter(sinks=[RunLogSink(tmp_path)])
+async def test_run_log_sink_writes_open_row_at_start_and_close_row_at_end(tmp_path):
+    emitter = EventEmitter(sinks=[RunLogSink(_recording(tmp_path))])
 
     emitter.emit(_run_start())
     # Identity is on disk the moment the run opens (span-style).
@@ -167,7 +173,7 @@ def test_run_log_sink_writes_open_row_at_start_and_close_row_at_end(tmp_path):
     assert close_row["ts_end"]
 
     # The merged view: identity from open, outcome from close.
-    merged = read_run_records(tmp_path)
+    merged = await read_run_records(_recording(tmp_path))
     assert len(merged) == 1
     (run,) = merged
     assert run["model"] == "test-model"
@@ -177,26 +183,26 @@ def test_run_log_sink_writes_open_row_at_start_and_close_row_at_end(tmp_path):
     assert run["ts_start"] and run["ts_end"]
 
 
-def test_run_log_sink_open_row_only_reads_as_running(tmp_path):
+async def test_run_log_sink_open_row_only_reads_as_running(tmp_path):
     """A run that never closes keeps its fingerprint and reads as running."""
-    emitter = EventEmitter(sinks=[RunLogSink(tmp_path)])
+    emitter = EventEmitter(sinks=[RunLogSink(_recording(tmp_path))])
 
     emitter.emit(_run_start())  # no run.end (crash / in-flight)
 
-    (run,) = read_run_records(tmp_path)
+    (run,) = await read_run_records(_recording(tmp_path))
     assert run["status"] == "running"
     assert run["model"] == "test-model"  # fingerprint still recoverable
     assert run["system_prompt"] is not None
     assert run["duration_ms"] is None
 
 
-def test_run_log_sink_null_system_prompt(tmp_path):
-    emitter = EventEmitter(sinks=[RunLogSink(tmp_path)])
+async def test_run_log_sink_null_system_prompt(tmp_path):
+    emitter = EventEmitter(sinks=[RunLogSink(_recording(tmp_path))])
 
     emitter.emit(_run_start(system_prompt=None))
     emitter.emit(_run_end())
 
-    (run,) = read_run_records(tmp_path)
+    (run,) = await read_run_records(_recording(tmp_path))
     assert run["system_prompt"] is None
     assert run["tools"] is not None  # tools still interned
 
@@ -205,7 +211,7 @@ def test_run_log_sink_null_system_prompt(tmp_path):
 
 
 def test_call_log_sink_records_only_per_call_facts(tmp_path):
-    emitter = EventEmitter(sinks=[CallLogSink(tmp_path)])
+    emitter = EventEmitter(sinks=[CallLogSink(_recording(tmp_path))])
 
     emitter.emit(_run_start())
     emitter.emit(_call_request())
@@ -223,7 +229,7 @@ def test_call_log_sink_records_only_per_call_facts(tmp_path):
 
 
 def test_call_log_sink_ignores_non_call_events(tmp_path):
-    emitter = EventEmitter(sinks=[CallLogSink(tmp_path)])
+    emitter = EventEmitter(sinks=[CallLogSink(_recording(tmp_path))])
 
     emitter.emit(SessionCreated())
     emitter.emit(_run_start())
@@ -235,13 +241,18 @@ def test_call_log_sink_ignores_non_call_events(tmp_path):
 
 
 def test_sinks_swallow_unwritable_directory(tmp_path):
-    missing = tmp_path / "gone"  # never created — appends fail with OSError
+    missing = tmp_path / "gone" / "session"
+    (tmp_path / "gone").write_text("a file, so the folder can't be made")
     emitter = EventEmitter(
-        sinks=[TraceSink(missing), RunLogSink(missing), CallLogSink(missing)]
+        sinks=[
+            TraceSink(_recording(missing)),
+            RunLogSink(_recording(missing)),
+            CallLogSink(_recording(missing)),
+        ]
     )
 
     emitter.emit(_run_start())
     emitter.emit(_call_request())  # must not raise
     emitter.emit(_run_end())  # must not raise
 
-    assert not missing.exists()
+    assert (tmp_path / "gone").is_file()

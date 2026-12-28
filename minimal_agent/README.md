@@ -12,6 +12,8 @@ Requires Python >= 3.11.
 pip install mini-agent-kit
 # with the bundled web UI server:
 pip install "mini-agent-kit[server]"
+# to run the agents in many processes, on Postgres:
+pip install "mini-agent-kit[server,postgres]"
 ```
 
 The distribution is named `mini-agent-kit` on PyPI; the import name is `minimal_agent` (`from minimal_agent import Agent`).
@@ -319,7 +321,7 @@ asyncio.run(main())
 
 `send` also takes `reasoning` and `effort` for the run the message starts (see [Reasoning](#reasoning)); a message that joins a run already going doesn't change them. `send`, `notify` and `remind` take an optional `dedupe_key`: a repeat with the same key stores nothing and returns the first item's id, so retries are safe. Use the source's own id, such as a Slack message id or a webhook delivery id.
 
-`LocalInbox` serves one process and locks its sessions folder; a second process on the same folder fails at start. For a batch job, call `await worker.run_until_idle()` instead of `async with worker:` — it returns once nothing is due.
+`LocalInbox` serves one process and locks its sessions folder; a second process on the same folder fails at start. For more than one, see [Running on Postgres](#running-on-postgres). For a batch job, call `await worker.run_until_idle()` instead of `async with worker:` — it returns once nothing is due.
 
 ### Letting the agent sleep
 
@@ -436,7 +438,7 @@ tools = [StartJob(workspace_root=workspace), JobOutput(), StopJob()]
 
 ### The server
 
-`App` is built on the same pieces: while it runs, a `LocalWorker` runs the agents and `app.client` is the `SessionClient` its routes use. Your own routes can use it too, for example a webhook that calls `request.app.client.notify(...)`.
+`App` is built on the same pieces: while it runs, a `LocalWorker` runs the agents (a `PostgresWorker` with a database; see [Running on Postgres](#running-on-postgres)) and `app.client` is the `SessionClient` its routes use. Your own routes can use it too, for example a webhook that calls `request.app.client.notify(...)`.
 
 | Route | Does |
 |---|---|
@@ -450,6 +452,70 @@ tools = [StartJob(workspace_root=workspace), JobOutput(), StopJob()]
 | `DELETE /api/sessions/{id}` | `delete()`. `409` while the agent runs |
 
 To follow a session from a page: read `GET .../messages`, then watch `.../events?after=<seq>`. If the stream drops, read again and watch from the new `seq`; seq starts over when the server restarts.
+
+### Running on Postgres
+
+By default, sessions are kept in files and one process runs them. With Postgres, any number of processes share the sessions: a web app and a few workers, on one machine or many. Any of them can run any session, so you can add workers when it's busy and deploy without losing a run.
+
+```bash
+pip install "mini-agent-kit[server,postgres]"
+```
+
+Any Postgres works: one you already run, a managed one (Neon, Supabase, RDS), or one in Docker:
+
+```yaml
+# compose.yaml — `docker compose up -d`
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agents
+      POSTGRES_PASSWORD: agents
+      POSTGRES_DB: agents
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres:/var/lib/postgresql/data
+volumes:
+  postgres:
+```
+
+Pass its URL where you'd use files:
+
+```python
+# app.py: the API and chat UI. It runs sessions too.
+app = App(agents=agent, database="postgresql://agents:agents@localhost:5432/agents")
+app.serve()
+```
+
+```python
+# worker.py: runs sessions, with no web server. Start as many as you like.
+import asyncio
+
+from minimal_agent.postgres import run_worker
+
+asyncio.run(run_worker(agent, database="postgresql://agents:agents@localhost:5432/agents"))
+```
+
+```python
+# Anywhere else, such as a webhook handler or a script: talk to the agents.
+async with SessionClient(agent, database="postgresql://agents:agents@localhost:5432/agents") as client:
+    session_id = await client.create()
+    await client.send(session_id, "hi")
+```
+
+There's nothing to set up in the database. On startup, the tables are created in a schema of their own, `minimal_agent`, apart from your app's tables. When you upgrade the package, they're brought up to date the next time it starts.
+
+Things to know:
+
+- **Every process needs the same agents.** Use the same names and the same tools: any worker may run any session.
+- **Files and background jobs stay on their machine.** A session may run on a different worker each time, and each worker has its own disk and processes: the agent's workspace, its `state_dir`, and jobs started with `start_job`. Point the workspace at shared storage if file work must follow the session.
+- **Connect directly, or through a pooler in session mode.** A worker holds a lock on its connection for as long as it runs a session, and PgBouncer's default transaction mode breaks that.
+- **Stopping a worker is safe.** On Ctrl+C or SIGTERM (`docker stop`), its runs stop at their next step, and another worker carries them on.
+- **Failures are retried.** An error around the agent, such as the database going away, is retried 5 times with backoff, then the items are marked failed. Errors inside the agent end the run, as with files.
+- **Connection problems say what's wrong.** If startup can't reach the database, it raises `DatabaseConnectionError`, for example `Can't connect to Postgres at localhost:5432/agents: nothing answered there. Is Postgres running?`
+
+[example/postgres](../example/postgres/) runs all of this in Docker: Postgres, the app, and two workers.
 
 ## Concepts
 

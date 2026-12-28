@@ -277,7 +277,7 @@ async def test_sub_agent_context_is_its_own_agents_class(tmp_path):
             return self._store.messages[-1:]
 
     # A parent session that projects through a subclass.
-    parent = SessionManager(base_dir=tmp_path).create_session(
+    parent = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", context_cls=_WindowedContext
     )
     assert isinstance(parent.context, _WindowedContext)

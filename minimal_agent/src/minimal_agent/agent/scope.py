@@ -13,22 +13,22 @@ structural, not optional.
 
 Two implementations, and only two:
 
-- `RecordedScope` — bound to a directory. Built by `SessionManager` for the
-  session root; `child()` builds another for `agents/a-<id>/`, sharing the
-  session root's `BlobStore` (content addressing makes cross-scope dedup
-  free) and forwarding usage to the root totals.
+- `RecordedScope` — bound to a `Recording` (one scope's records in a
+  `Storage`). Built by `SessionManager` for the session root; `child()`
+  builds another for the sub-agent, whose blobs are the session's (content
+  addressing makes cross-scope dedup free), forwarding usage to the root
+  totals.
 - `NullScope` — for bare (unrecorded) contexts. Emitter with zero sinks,
   in-memory store, children are NullScopes. No `None` checks anywhere.
 
 Child scopes are immutable *records of runs*, never resumable conversations.
-Everything here is best-effort: an unwritable child directory degrades the
-child to a NullScope with a warning — the sub-agent still runs, the trail
-degrades. See
+Everything here is best-effort: a child whose agent.json can't be written
+degrades to a NullScope with a warning — the sub-agent still runs, the
+trail degrades. See
 [.claude/specifications/scopes-and-session-management.md](../.claude/specifications/scopes-and-session-management.md).
 """
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import Callable, Iterator
@@ -51,7 +51,8 @@ from ..events import (
 )
 from ..llm.types import Usage
 from .message_store import MessageStore
-from .sinks import BlobStore, CallLogSink, RunLogSink, TraceSink
+from .sinks import CallLogSink, RunLogSink, TraceSink
+from .storage import Recording
 
 if TYPE_CHECKING:
     from .context import Context
@@ -155,6 +156,10 @@ class Scope(Protocol):
 
     def children_of(self, tool_call_id: str | None) -> list[str]: ...
 
+    async def flush(self) -> None:
+        """Save what the scope has recorded so far."""
+        ...
+
 
 class NullScope:
     """The unrecorded scope — zero sinks, in-memory store, Null children.
@@ -203,29 +208,28 @@ class NullScope:
     def children_of(self, tool_call_id: str | None) -> list[str]:
         return []
 
+    async def flush(self) -> None:
+        pass
+
 
 class RecordedScope:
-    """A scope bound to a directory — the artifact kit lives here.
+    """A scope bound to a Recording — the artifact kit lives there.
 
-    The root scope's directory is the session directory; a child's is
-    `<parent>/agents/a-<id>/`. Sinks are per-scope instances appending to
-    per-scope files: concurrency safety across sibling scopes is isolation,
-    not locking.
+    The root scope records the session's main agent; a child records a
+    sub-agent under `<parent scope>/<agent_id>`. Sinks are per-scope
+    instances writing to per-scope logs: concurrency safety across sibling
+    scopes is isolation, not locking.
     """
 
     def __init__(
         self,
-        scope_dir: Path,
+        recording: Recording,
         *,
-        blobs: BlobStore,
-        session_id: str | None = None,
         root_totals: UsageTotals | None = None,
         store: MessageStore | None = None,
         extra_sinks: list[Sink] | None = None,
     ) -> None:
-        self._dir = scope_dir
-        self._blobs = blobs
-        self._session_id = session_id
+        self.recording = recording
         self._extra_sinks = list(extra_sinks) if extra_sinks else []
         self.totals = UsageTotals()
         # Root scope (root_totals=None): its own totals ARE the session's.
@@ -233,25 +237,19 @@ class RecordedScope:
         self._meta_sink = ScopeMetaSink(self.totals, root_totals)
         self.events = EventEmitter(
             sinks=[
-                TraceSink(scope_dir),
-                RunLogSink(scope_dir, blobs=blobs),
-                CallLogSink(scope_dir, blobs=blobs),
+                TraceSink(recording),
+                RunLogSink(recording),
+                CallLogSink(recording),
                 self._meta_sink,
                 *self._extra_sinks,
             ]
         )
         self.store = (
-            store
-            if store is not None
-            else MessageStore(path=scope_dir / "messages.jsonl")
+            store if store is not None else MessageStore(save=recording.save_message)
         )
         # agent_ids of children, keyed by the tool_call_id that spawned them —
         # read back by the dispatcher to stamp tool.end with its children.
         self._spawned: dict[str | None, list[str]] = {}
-
-    @property
-    def dir(self) -> Path:
-        return self._dir
 
     def new_context(
         self,
@@ -265,10 +263,10 @@ class RecordedScope:
         from .context import Context
         from .view import SessionView
 
-        # `state/` sits beside the artifact kit and is user land: the
-        # framework never reads, writes, or migrates anything under it.
-        # A child scope's dir is agents/a-<id>/, so a sub-agent's state is
-        # private to it — the same way its transcript already is.
+        # state_dir is user land: the framework never reads, writes, or
+        # migrates anything under it. Each scope has its own, so a
+        # sub-agent's state is private to it — the same way its transcript
+        # already is.
         cls = context_cls or Context
         return cls(
             behavior_prompt=behavior_prompt,
@@ -277,15 +275,18 @@ class RecordedScope:
             workspace_root=workspace_root,
             session=SessionView(
                 scope=self,
-                session_id=self._session_id,
+                session_id=self.recording.session_id,
                 workspace_root=workspace_root,
-                state_dir=self._dir / "state",
+                state_dir=self.recording.state_dir(),
                 wakeup=wakeup,
             ),
         )
 
     def children_of(self, tool_call_id: str | None) -> list[str]:
         return list(self._spawned.get(tool_call_id, []))
+
+    async def flush(self) -> None:
+        await self.recording.storage.flush()
 
     @contextmanager
     def child(
@@ -297,47 +298,43 @@ class RecordedScope:
     ) -> "Iterator[Scope]":
         """Open a recorded home for a nested agent.
 
-        On entry: allocates `agents/a-<id>/`, writes agent.json, emits
+        On entry: allocates the child's recording, writes agent.json, emits
         agent.spawn on THIS emitter. On exit — always, even when the body
         raises or is cancelled — emits agent.end with a truthful status and
-        finalizes agent.json. If the directory cannot be created, degrades
-        to a NullScope: the sub-agent still runs, unrecorded.
+        finalizes agent.json. If agent.json cannot be written, degrades to
+        a NullScope: the sub-agent still runs, unrecorded.
         """
         agent_id = "a-" + uuid4().hex[:8]
-        child_dir = self._dir / "agents" / agent_id
-        try:
-            child_dir.mkdir(parents=True, exist_ok=False)
-        except OSError:
-            logger.warning(
-                "cannot create child scope dir %s; sub-agent runs unrecorded",
-                child_dir,
-                exc_info=True,
-            )
-            yield NullScope()
-            return
-
-        child = RecordedScope(
-            child_dir,
-            blobs=self._blobs,
-            session_id=self._session_id,
-            root_totals=self._root_totals,
-            extra_sinks=self._extra_sinks,
-        )
-        self._spawned.setdefault(tool_call_id, []).append(agent_id)
-
+        recording = self.recording.child(agent_id)
         meta: dict = {
             "agent_id": agent_id,
             "spawned_by": spawned_by,
             "task": task,
             "parent": {
-                "session_id": self._session_id,
+                "session_id": self.recording.session_id,
                 "run_id": self.events.run_id,
                 "call_id": self.events.call_id,
                 "tool_call_id": tool_call_id,
             },
             "created_at": _utc_now_iso(),
         }
-        _write_agent_json(child_dir, meta)
+        try:
+            recording.save_agent_meta(meta)
+        except OSError:
+            logger.warning(
+                "cannot record sub-agent %s; it runs unrecorded",
+                recording,
+                exc_info=True,
+            )
+            yield NullScope()
+            return
+
+        child = RecordedScope(
+            recording,
+            root_totals=self._root_totals,
+            extra_sinks=self._extra_sinks,
+        )
+        self._spawned.setdefault(tool_call_id, []).append(agent_id)
         self.events.emit(
             AgentSpawn(
                 agent_id=agent_id,
@@ -376,13 +373,9 @@ class RecordedScope:
                     "usage": usage.model_dump() if usage else None,
                 }
             )
-            _write_agent_json(child_dir, meta)
-
-
-def _write_agent_json(child_dir: Path, meta: dict) -> None:
-    """Best-effort write — a failed agent.json degrades the record's
-    linkage, never the run."""
-    try:
-        (child_dir / "agent.json").write_text(json.dumps(meta, indent=2) + "\n")
-    except OSError:
-        logger.warning("cannot write agent.json under %s", child_dir, exc_info=True)
+            try:
+                recording.save_agent_meta(meta)
+            except OSError:
+                logger.warning(
+                    "cannot finish agent.json of %s", recording, exc_info=True
+                )

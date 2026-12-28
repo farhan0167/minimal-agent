@@ -3,9 +3,9 @@ listeners when they change.
 
 `SettingsStore` is the interface. `FileSettings` keeps each value in a file,
 `MemorySettings` only while the process runs; both tell listeners in this
-process. A store shared by several processes
-(a database that notifies every process of a change) implements the same
-interface, so nothing that uses settings has to change for it.
+process. PostgresSettings
+(minimal_agent.postgres) is shared by several processes and tells the
+listeners in each of them, through the same interface.
 """
 
 import copy
@@ -40,13 +40,19 @@ class SettingsStore(Protocol):
         ...
 
 
-class _Listeners:
+class Listeners:
+    """The listeners of each setting, for a SettingsStore to call."""
+
     def __init__(self) -> None:
         self._by_name: dict[str, list[Listener]] = {}
 
     def subscribe(self, name: str, listener: Listener) -> Callable[[], None]:
         self._by_name.setdefault(name, []).append(listener)
         return lambda: self._by_name[name].remove(listener)
+
+    def names(self) -> list[str]:
+        """Settings with at least one listener."""
+        return [name for name, listeners in self._by_name.items() if listeners]
 
     async def tell(self, name: str, value: Any | None) -> None:
         """Call every listener of the setting, in turn. Never raises."""
@@ -63,7 +69,7 @@ class MemorySettings:
 
     def __init__(self) -> None:
         self._values: dict[str, Any] = {}
-        self._listeners = _Listeners()
+        self._listeners = Listeners()
 
     async def get(self, name: str) -> Any | None:
         return copy.deepcopy(self._values.get(name))
@@ -87,7 +93,7 @@ class FileSettings:
 
     def __init__(self, folder: str | Path) -> None:
         self._folder = Path(folder)
-        self._listeners = _Listeners()
+        self._listeners = Listeners()
 
     async def get(self, name: str) -> Any | None:
         path = self._path(name)

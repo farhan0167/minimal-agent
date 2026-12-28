@@ -55,7 +55,7 @@ async def _recorded_session(tmp_path, *, calls=2):
     """A session with `calls` recorded LLM calls under the eliding context:
     the first below the rewrite threshold, the rest above it."""
     manager = SessionManager(base_dir=tmp_path / "sessions")
-    session = manager.create_session(
+    session = await manager.create_session(
         model="test-model",
         backend="openai",
         behavior_prompt="you are helpful",
@@ -140,7 +140,7 @@ async def test_unverifiable_call_reports_its_reason(tmp_path):
     session = await _recorded_session(tmp_path)
     # Drop runs.jsonl: the run never completed, so the system prompt — a
     # run-level fact — is unrecoverable. This is the reason's other producer.
-    (session.session_dir / "runs.jsonl").unlink()
+    (tmp_path / "sessions" / session.session_id / "runs.jsonl").unlink()
     client = _client(tmp_path)
     calls = client.get(f"/api/sessions/{session.session_id}/calls").json()["calls"]
 
@@ -158,9 +158,11 @@ async def test_unverifiable_call_reports_its_reason_when_nested_under_a_run(tmp_
     would silently miss. Both mappers, or neither."""
     session = await _recorded_session(tmp_path)
     run_id = json.loads(
-        (session.session_dir / "calls.jsonl").read_text().splitlines()[0]
+        (tmp_path / "sessions" / session.session_id / "calls.jsonl")
+        .read_text()
+        .splitlines()[0]
     )["run_id"]
-    (session.session_dir / "runs.jsonl").unlink()
+    (tmp_path / "sessions" / session.session_id / "runs.jsonl").unlink()
     client = _client(tmp_path)
 
     run = client.get(f"/api/sessions/{session.session_id}/runs/{run_id}").json()
@@ -176,7 +178,7 @@ async def test_legacy_null_projection_reports_its_reason(tmp_path):
     bytes were never persisted, so it stays unverifiable — and the API now
     names the projection as the cause instead of leaving the client to guess."""
     session = await _recorded_session(tmp_path)
-    path = session.session_dir / "calls.jsonl"
+    path = tmp_path / "sessions" / session.session_id / "calls.jsonl"
     records = [json.loads(line) for line in path.read_text().splitlines()]
     records[-1]["v"] = 2
     records[-1]["projected"] = None

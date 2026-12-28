@@ -498,7 +498,7 @@ async def test_load_session_equal_roots_after_resolve_ok(tmp_path):
 async def test_load_session_legacy_meta_falls_back_to_agent_root(tmp_path):
     """Sessions persisted before workspace_root use the agent's root."""
     base = tmp_path / "sessions"
-    legacy = SessionManager(base_dir=base).create_session(
+    legacy = await SessionManager(base_dir=base).create_session(
         model="test-model", backend="openai"
     )  # no workspace_root persisted
 
@@ -511,7 +511,7 @@ async def test_load_session_legacy_meta_falls_back_to_agent_root(tmp_path):
 
 async def test_load_session_no_root_anywhere_raises(tmp_path):
     base = tmp_path / "sessions"
-    legacy = SessionManager(base_dir=base).create_session(
+    legacy = await SessionManager(base_dir=base).create_session(
         model="test-model", backend="openai"
     )
 

@@ -26,9 +26,11 @@ from starlette.types import Scope
 from ..agent import Agent, SessionManager
 from ..config import settings
 from ..llm import LLMRegistry
-from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient
+from ..llm.local_server import LocalServerStore
+from ..sessions import LocalInbox, LocalWorker, MemoryFeed, SessionClient, Worker
+from ..sessions.owners import named_agents
 from ..settings_store import FileSettings
-from .local_server import LocalServerStore
+from ..tools.mcp_extra import connect_mcp_servers
 from .routes import api_router
 from .session_defaults import SessionDefaults
 
@@ -61,21 +63,18 @@ _FALLBACK_HTML = """<!doctype html>
 """
 
 
-def _normalize_agents(agents: Agent | dict[str, Agent]) -> dict[str, Agent]:
-    if isinstance(agents, Agent):
-        return {"default": agents}
-    if not agents:
-        raise ValueError("App requires at least one agent")
-    return dict(agents)
-
-
 class App(FastAPI):
     """FastAPI + an agent registry + pre-wired agent routes + a bundled UI.
 
-    While the app runs, a LocalWorker in this process runs the agents, and
+    While the app runs, a worker in this process runs the agents, and
     `app.client` is the SessionClient the routes use. Your own routes and
-    lifespan can use it too. One process per sessions folder: a second
-    process on the same folder fails at startup with FolderInUseError.
+    lifespan can use it too.
+
+    Sessions and settings are kept in files unless you pass a database. On
+    files, one process per sessions folder: a second process on the same
+    folder fails at startup with FolderInUseError. With a database, run as
+    many processes as you like, on as many machines: they share the
+    sessions, and each runs some of them.
 
     Each session runs on its own model, which a message can switch to any
     backend in `app.llms.backends()`: the agents' own, and any other with
@@ -97,6 +96,10 @@ class App(FastAPI):
         settings_dir: Where settings set from the UI are saved
             (session_defaults.json, local_server.json, mcp.json). Defaults to
             settings.SETTINGS_DIR.
+        database: A Postgres URL ("postgresql://user:password@host/db") to
+            keep sessions and settings in, instead of sessions_dir and
+            settings_dir. Needs the postgres extra. The tables are created in
+            the database's minimal_agent schema on startup.
         **fastapi_kwargs: Passed through to FastAPI (title, version,
             lifespan, ...).
     """
@@ -107,6 +110,7 @@ class App(FastAPI):
         agents: Agent | dict[str, Agent],
         sessions_dir: str | Path | None = None,
         settings_dir: str | Path | None = None,
+        database: str | None = None,
         **fastapi_kwargs,
     ) -> None:
         fastapi_kwargs.setdefault("title", "minimal-agent")
@@ -130,15 +134,28 @@ class App(FastAPI):
 
         super().__init__(lifespan=_lifespan, **fastapi_kwargs)
 
-        self.agents: dict[str, Agent] = _normalize_agents(agents)
-        base_dir = Path(sessions_dir) if sessions_dir else Path(settings.SESSIONS_DIR)
-        self.session_manager = SessionManager(base_dir=base_dir)
-        # One store for every agent — sessions created by any of them are
-        # listable and resumable through this App.
-        for agent in self.agents.values():
-            agent.session_manager = self.session_manager
+        self.agents: dict[str, Agent] = dict(named_agents(agents))
+        self._sessions_dir = Path(sessions_dir or settings.SESSIONS_DIR)
+        self._postgres = None
+        if database is not None:
+            if sessions_dir is not None or settings_dir is not None:
+                raise ValueError(
+                    "Pass database, or sessions_dir and settings_dir: "
+                    "they are two places to keep the same things"
+                )
+            from ..postgres import PostgresSetup
+
+            self._postgres = PostgresSetup(database, self.agents)
+            self.session_manager = self._postgres.session_manager
+            self.settings = self._postgres.settings
+        else:
+            self.session_manager = SessionManager(base_dir=self._sessions_dir)
+            # One store for every agent — sessions created by any of them
+            # are listable and resumable through this App.
+            for agent in self.agents.values():
+                agent.session_manager = self.session_manager
+            self.settings = FileSettings(settings_dir or settings.SETTINGS_DIR)
         self.llms = LLMRegistry(agent.llm for agent in self.agents.values())
-        self.settings = FileSettings(settings_dir or settings.SETTINGS_DIR)
         self.session_defaults = SessionDefaults(self.settings)
         self.local_server = LocalServerStore(self.settings, self.llms)
 
@@ -155,29 +172,40 @@ class App(FastAPI):
 
     @asynccontextmanager
     async def _run_agents(self):
-        await self.local_server.load()
-        inbox = LocalInbox(self.session_manager.base_dir)
+        async with self._inbox_and_feed() as (inbox, feed):
+            await self.local_server.load()
+            self._client = SessionClient(self.agents, inbox, feed, llms=self.llms)
+            try:
+                async with self._connect_mcp_servers(), self._worker(inbox, feed):
+                    yield
+            finally:
+                self._client = None
+
+    def _worker(self, inbox, feed) -> Worker:
+        if self._postgres is not None:
+            from ..postgres import PostgresWorker
+
+            return PostgresWorker(self.agents, inbox, feed, llms=self.llms)
+        return LocalWorker(self.agents, inbox, feed, llms=self.llms)
+
+    @asynccontextmanager
+    async def _inbox_and_feed(self):
+        if self._postgres is not None:
+            await self._postgres.open()
+            try:
+                yield self._postgres.inbox, self._postgres.feed
+            finally:
+                await self._postgres.close()
+            return
+        inbox = LocalInbox(self._sessions_dir)
         try:
-            self._client = SessionClient(
-                self.agents, inbox, MemoryFeed(), llms=self.llms
-            )
-            async with (
-                self._connect_mcp_servers(),
-                LocalWorker(self.agents, inbox, self._client.feed, llms=self.llms),
-            ):
-                yield
+            yield inbox, MemoryFeed()
         finally:
-            self._client = None
             inbox.close()
 
     @asynccontextmanager
     async def _connect_mcp_servers(self):
-        try:
-            from ..tools.mcp import MCPServers
-        except ImportError:
-            yield
-            return
-        async with MCPServers(self.settings, self.agents.values()) as mcp:
+        async with connect_mcp_servers(self.settings, self.agents.values()) as mcp:
             self.mcp_servers = mcp
             try:
                 yield

@@ -1,0 +1,18 @@
+[project]
+name = "postgres-example"
+version = "0.0.0"
+description = "A follow-up assistant on Postgres, run by a web app and two workers."
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+    "mini-agent-kit[server,postgres]",
+    "python-dotenv>=1.0",
+]
+
+[tool.uv]
+package = false
+
+# Point at the sibling source checkout, installed editable. Outside this repo,
+# drop this section to install the release from PyPI.
+[tool.uv.sources]
+mini-agent-kit = { path = "../../minimal_agent", editable = true }

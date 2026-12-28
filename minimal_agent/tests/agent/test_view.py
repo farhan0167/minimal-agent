@@ -25,8 +25,8 @@ def _manager(tmp_path: Path) -> SessionManager:
     return SessionManager(base_dir=tmp_path / "sessions")
 
 
-def _session(tmp_path: Path, workspace_root: Path | None = None, **kwargs):
-    return _manager(tmp_path).create_session(
+async def _session(tmp_path: Path, workspace_root: Path | None = None, **kwargs):
+    return await _manager(tmp_path).create_session(
         model="test-model",
         backend="openai",
         workspace_root=str(workspace_root) if workspace_root else None,
@@ -38,8 +38,8 @@ def _session(tmp_path: Path, workspace_root: Path | None = None, **kwargs):
 
 
 class TestTranscript:
-    def test_mirrors_the_store(self, tmp_path):
-        ctx = _session(tmp_path).context
+    async def test_mirrors_the_store(self, tmp_path):
+        ctx = (await _session(tmp_path)).context
         ctx.add(Message(role=Role.USER, content="one"))
         ctx.add(Message(role=Role.ASSISTANT, content="two"))
 
@@ -47,26 +47,26 @@ class TestTranscript:
         assert ctx.session.transcript[0].content == "one"
         assert [m.content for m in ctx.session.transcript] == ["one", "two"]
 
-    def test_is_live_not_a_snapshot(self, tmp_path):
+    async def test_is_live_not_a_snapshot(self, tmp_path):
         """A tool sees the messages that preceded it in the current turn."""
-        ctx = _session(tmp_path).context
+        ctx = (await _session(tmp_path)).context
         transcript = ctx.session.transcript
         assert len(transcript) == 0
 
         ctx.add(Message(role=Role.USER, content="later"))
         assert len(transcript) == 1
 
-    def test_has_no_mutating_method(self, tmp_path):
+    async def test_has_no_mutating_method(self, tmp_path):
         """The footgun is unrepresentable, not merely documented against:
         a source appending mid-assemble() would corrupt the transcript."""
-        transcript = _session(tmp_path).context.session.transcript
+        transcript = (await _session(tmp_path)).context.session.transcript
 
         assert not hasattr(transcript, "append")
         with pytest.raises(TypeError):
             transcript[0] = Message(role=Role.USER, content="nope")
 
-    def test_tool_calls_filters_by_name(self, tmp_path):
-        ctx = _session(tmp_path).context
+    async def test_tool_calls_filters_by_name(self, tmp_path):
+        ctx = (await _session(tmp_path)).context
         ctx.add(
             Message(
                 role=Role.ASSISTANT,
@@ -87,8 +87,8 @@ class TestTranscript:
         browser = ctx.session.transcript.tool_calls(name="browser")
         assert [c.arguments["step"] for c in browser] == [1, 2]
 
-    def test_tool_calls_empty_for_plain_conversation(self, tmp_path):
-        ctx = _session(tmp_path).context
+    async def test_tool_calls_empty_for_plain_conversation(self, tmp_path):
+        ctx = (await _session(tmp_path)).context
         ctx.add(Message(role=Role.USER, content="hi"))
         assert ctx.session.transcript.tool_calls() == []
 
@@ -97,12 +97,12 @@ class TestTranscript:
 
 
 class TestStateDir:
-    def test_recorded_session_gets_state_under_the_session_dir(self, tmp_path):
-        session = _session(tmp_path)
+    async def test_recorded_session_gets_state_under_the_session_dir(self, tmp_path):
+        session = await _session(tmp_path)
 
         state = session.context.session.state_dir
 
-        assert state == session.session_dir / "state"
+        assert state == tmp_path / "sessions" / session.session_id / "state"
         assert state.is_dir()
 
     def test_bare_context_gets_a_tempdir(self, tmp_path):
@@ -119,21 +119,21 @@ class TestStateDir:
     def test_bare_contexts_get_distinct_tempdirs(self):
         assert Context().session.state_dir != Context().session.state_dir
 
-    def test_survives_resume(self, tmp_path):
+    async def test_survives_resume(self, tmp_path):
         """The session-memory pattern: written in run 1, read in run 40.
         No rebuild step, no host wiring — persistence locates itself."""
         manager = _manager(tmp_path)
-        session = manager.create_session(model="test-model", backend="openai")
+        session = await manager.create_session(model="test-model", backend="openai")
         (session.context.session.state_dir / "notes.md").write_text("- remember this\n")
 
-        loaded = manager.load_session(session.session_id)
+        loaded = await manager.load_session(session.session_id)
 
         notes = loaded.context.session.state_dir / "notes.md"
         assert notes.read_text() == "- remember this\n"
 
-    def test_is_never_none(self, tmp_path):
+    async def test_is_never_none(self, tmp_path):
         """No consumer ever branches on presence — recorded or bare."""
-        for view in (_session(tmp_path).context.session, Context().session):
+        for view in ((await _session(tmp_path)).context.session, Context().session):
             assert isinstance(view.state_dir, Path)
             assert view.state_dir.is_dir()
 
@@ -142,10 +142,10 @@ class TestStateDir:
 
 
 class TestIdentity:
-    def test_recorded_session_carries_its_id_and_root(self, tmp_path):
+    async def test_recorded_session_carries_its_id_and_root(self, tmp_path):
         ws = tmp_path / "ws"
         ws.mkdir()
-        session = _session(tmp_path, workspace_root=ws)
+        session = await _session(tmp_path, workspace_root=ws)
 
         view = session.context.session
 
@@ -191,7 +191,7 @@ class TestWiring:
     async def test_tool_receives_the_contexts_env(self, tmp_path):
         from minimal_agent.tools import dispatch
 
-        session = _session(tmp_path)
+        session = await _session(tmp_path)
         tool = _EnvCapturingTool()
 
         await dispatch(
@@ -205,15 +205,15 @@ class TestWiring:
 
     async def test_gather_receives_the_contexts_env(self, tmp_path):
         source = _EnvCapturingSource()
-        session = _session(tmp_path, context_sources=[source])
+        session = await _session(tmp_path, context_sources=[source])
         session.context.add(Message(role=Role.USER, content="hi"))
 
         await session.context.assemble()
 
         assert source.seen is session.context.session
 
-    def test_one_env_per_context_for_its_lifetime(self, tmp_path):
-        ctx = _session(tmp_path).context
+    async def test_one_env_per_context_for_its_lifetime(self, tmp_path):
+        ctx = (await _session(tmp_path)).context
         assert ctx.session is ctx.session
 
 
@@ -260,12 +260,12 @@ async def test_two_concurrent_sessions_never_cross_contaminate(tmp_path):
     manager = _manager(tmp_path)
     source = _NotesSource()  # ONE source object, serving both sessions
 
-    def new_session(note: str):
-        return manager.create_session(
+    async def new_session(note: str):
+        return await manager.create_session(
             model="test-model", backend="openai", context_sources=[source]
         )
 
-    s1, s2 = new_session("alpha"), new_session("beta")
+    s1, s2 = await new_session("alpha"), await new_session("beta")
 
     async def run(session, note: str) -> str:
         tool = _RememberTool(note)
@@ -283,8 +283,8 @@ async def test_two_concurrent_sessions_never_cross_contaminate(tmp_path):
     assert "alpha" in a and "beta" not in a
     assert "beta" in b and "alpha" not in b
     # And the state landed in each session's own directory.
-    assert (s1.session_dir / "state" / "notes.jsonl").exists()
-    assert (s2.session_dir / "state" / "notes.jsonl").exists()
+    assert (tmp_path / "sessions" / s1.session_id / "state" / "notes.jsonl").exists()
+    assert (tmp_path / "sessions" / s2.session_id / "state" / "notes.jsonl").exists()
 
 
 # ---- events: user code participates in the trace ----------------------------
@@ -296,11 +296,11 @@ async def test_two_concurrent_sessions_never_cross_contaminate(tmp_path):
 
 
 async def test_env_emitter_writes_to_the_session_trace(tmp_path):
-    session = _session(tmp_path)
+    session = await _session(tmp_path)
 
     session.context.session.events.emit(SourceFailed(source="flaky", error="OSError"))
 
-    trace = (session.session_dir / "events.jsonl").read_text()
+    trace = (tmp_path / "sessions" / session.session_id / "events.jsonl").read_text()
     assert '"source.failed"' in trace
     assert '"flaky"' in trace
 
@@ -314,8 +314,8 @@ def test_bare_view_emit_is_a_no_op():
 
 
 class TestSpawn:
-    def test_child_env_has_its_own_state_and_transcript(self, tmp_path):
-        session = _session(tmp_path)
+    async def test_child_env_has_its_own_state_and_transcript(self, tmp_path):
+        session = await _session(tmp_path)
         session.context.add(Message(role=Role.USER, content="parent msg"))
 
         with session.context.session.spawn(spawned_by="t", task="sub") as scope:

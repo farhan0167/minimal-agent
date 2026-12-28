@@ -1,6 +1,5 @@
 """SessionClient: how your code uses agents that a worker runs."""
 
-import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -14,7 +13,7 @@ from .approvals import ApprovalNotFoundError, awaiting_approval
 from .feed import SessionEvent, SessionFeed, publish_cancelled, publish_queued
 from .inbox import Inbox
 from .items import Decision, InboxItem, InboxKind, PendingItem
-from .owners import create_session, find_owner
+from .owners import create_session, find_owner, named_agents
 from .wakeup import InboxWakeup
 
 
@@ -40,22 +39,55 @@ class SessionClient:
     same id the HTTP routes and agent.load_session() use, and raise
     SessionNotFoundError for an id no registered agent owns.
 
+    Pass the inbox and feed the worker uses, or a Postgres URL as database
+    to talk to the workers of App(database=...) from another process, and
+    open it with `async with`:
+
+        async with SessionClient(agent, database=url) as client:
+            session_id = await client.create()
+
+    Pass the agents as App has them: one Agent, or a dict by name.
+
+    database needs the postgres extra, and points the agents' sessions at
+    it.
+
     llms, when given, is what send() checks a chosen backend against: pass
     the worker's, so a backend it can't build is refused when it is sent.
     """
 
     def __init__(
         self,
-        agents: dict[str, Agent],
-        inbox: Inbox,
-        feed: SessionFeed,
+        agents: Agent | dict[str, Agent],
+        inbox: Inbox | None = None,
+        feed: SessionFeed | None = None,
         *,
+        database: str | None = None,
         llms: LLMRegistry | None = None,
     ) -> None:
+        agents = named_agents(agents)
+        self._postgres = None
+        if database is not None:
+            if inbox is not None or feed is not None:
+                raise ValueError("Pass database, or an inbox and a feed")
+            from ..postgres import PostgresSetup
+
+            self._postgres = PostgresSetup(database, agents)
+            inbox, feed = self._postgres.inbox, self._postgres.feed
+        elif inbox is None or feed is None:
+            raise ValueError("Pass an inbox and a feed, or a database")
         self.agents = agents
         self.inbox = inbox
         self.feed = feed
         self.llms = llms
+
+    async def __aenter__(self) -> "SessionClient":
+        if self._postgres is not None:
+            await self._postgres.open()
+        return self
+
+    async def __aexit__(self, *exc_info) -> None:
+        if self._postgres is not None:
+            await self._postgres.close()
 
     async def create(
         self,
@@ -142,7 +174,7 @@ class SessionClient:
         """Tool calls waiting for the user's permission, oldest first. A
         call stays here until approve() or deny(), even if the agent has
         moved on."""
-        agent = find_owner(self.agents, session_id)
+        agent = await find_owner(self.agents, session_id)
         return await self._awaiting_approval(agent, session_id)
 
     async def approve(self, session_id: str, tool_call_id: str) -> str:
@@ -163,7 +195,7 @@ class SessionClient:
         timeout of a question it asked and its waits for events. Queued
         messages, notifications and remind() reminders stay queued, and
         calls waiting for permission keep waiting."""
-        find_owner(self.agents, session_id)
+        await find_owner(self.agents, session_id)
         await self.inbox.request_stop(session_id)
         await InboxWakeup(self.inbox, self.feed, session_id).cancel_all()
 
@@ -179,20 +211,20 @@ class SessionClient:
     async def pending(self, session_id: str) -> list[PendingItem]:
         """What's waiting for the agent, oldest first, including reminders
         that aren't due yet."""
-        find_owner(self.agents, session_id)
+        await find_owner(self.agents, session_id)
         return [item.to_pending() for item in await self.inbox.pending(session_id)]
 
     async def transcript(self, session_id: str) -> list[Message]:
         """The saved conversation. Only the worker writes to it."""
-        agent = find_owner(self.agents, session_id)
-        return agent.session_manager.read_messages(session_id)
+        agent = await find_owner(self.agents, session_id)
+        return await agent.session_manager.read_messages(session_id)
 
     async def state(self, session_id: str) -> SessionState:
         """The transcript, what's pending, the calls awaiting approval,
         whether the agent is running, and the feed's seq, read together."""
-        agent = find_owner(self.agents, session_id)
+        agent = await find_owner(self.agents, session_id)
         return SessionState(
-            transcript=agent.session_manager.read_messages(session_id),
+            transcript=await agent.session_manager.read_messages(session_id),
             pending=[i.to_pending() for i in await self.inbox.pending(session_id)],
             awaiting_approval=await self._awaiting_approval(agent, session_id),
             running=await self.inbox.is_running(session_id),
@@ -203,17 +235,21 @@ class SessionClient:
         """Delete the session's transcript and everything queued for it.
         Raises SessionBusyError while its agent is running: stop() it and
         wait for run.ended first."""
-        agent = find_owner(self.agents, session_id)
+        agent = await find_owner(self.agents, session_id)
         if await self.inbox.is_running(session_id):
             raise SessionBusyError(f"session {session_id} is running")
         await self.inbox.delete_session(session_id)
-        shutil.rmtree(agent.session_manager.base_dir / session_id)
+        await agent.session_manager.delete_session(session_id)
 
-    def watch(self, session_id: str, *, after: int = 0) -> AsyncIterator[SessionEvent]:
+    async def watch(
+        self, session_id: str, *, after: int = 0
+    ) -> AsyncIterator[SessionEvent]:
         """What the agent does, live. Replays events with seq greater than
-        `after`, then waits for new ones. Never ends on its own."""
-        find_owner(self.agents, session_id)
-        return self.feed.watch(session_id, after=after)
+        `after`, then waits for new ones. Never ends on its own. Raises
+        SessionNotFoundError when the first event is awaited."""
+        await find_owner(self.agents, session_id)
+        async for event in self.feed.watch(session_id, after=after):
+            yield event
 
     def _check_backend(self, backend: Backend | None) -> None:
         if (
@@ -233,7 +269,7 @@ class SessionClient:
             for item in await self.inbox.pending(session_id)
             if item.decision is not None
         }
-        messages = agent.session_manager.read_messages(session_id)
+        messages = await agent.session_manager.read_messages(session_id)
         return [
             request
             for request in awaiting_approval(agent, messages)
@@ -271,7 +307,7 @@ class SessionClient:
         backend: Backend | None = None,
         model: str | None = None,
     ) -> str:
-        find_owner(self.agents, session_id)
+        await find_owner(self.agents, session_id)
         item = InboxItem(
             session_id=session_id,
             kind=kind,

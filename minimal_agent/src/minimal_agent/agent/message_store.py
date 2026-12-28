@@ -3,12 +3,13 @@
 The single source of truth for the conversation. Never mutated for
 context-window reasons — that's the projection's job.
 
-When constructed with a path, each append() also writes one JSONL line
-to disk. When constructed without a path, behavior is pure in-memory.
+When constructed with `save`, each append() also hands the message to it,
+which is how a recorded scope keeps its transcript in Storage. Without it,
+the store lives in memory only.
 """
 
 import logging
-from pathlib import Path
+from collections.abc import Callable
 
 from ..llm.types import Message, Role
 
@@ -22,72 +23,38 @@ INTERRUPTED_RESPONSE_MARKER = "[response interrupted before completion]"
 
 
 class MessageStore:
-    def __init__(self, *, path: Path | None = None) -> None:
+    def __init__(self, *, save: Callable[[Message], None] | None = None) -> None:
         self._messages: list[Message] = []
-        self._path = path
-        # Healing actions from_file() took (synthetic appends), recorded so
+        self._save = save
+        # Healing actions resume() took (synthetic appends), recorded so
         # session loading can report them (e.g. on a session.loaded event).
         self.healing_actions: list[str] = []
 
     def append(self, msg: Message) -> None:
-        """Append a message to the in-memory log and, if a path is set, to disk."""
+        """Append a message, and save it if the store has `save`."""
         self._messages.append(msg)
-        if self._path is not None:
-            with open(self._path, "a") as f:
-                f.write(msg.model_dump_json() + "\n")
+        if self._save is not None:
+            self._save(msg)
 
     @classmethod
-    def from_file(cls, path: Path) -> "MessageStore":
-        """Rebuild a MessageStore from a JSONL file on disk.
+    def resume(
+        cls,
+        messages: list[Message],
+        *,
+        save: Callable[[Message], None] | None = None,
+    ) -> "MessageStore":
+        """Rebuild a store from saved messages, repairing what a crash or
+        an interrupted run left behind.
 
-        Validates tool_use/tool_result pairing after loading.
-        Handles corrupt last line (crash artifact) gracefully.
-
-        The store stays bound to `path`, so crash-healing appends are
-        persisted: a resumed session's file matches the history the model
-        is about to be given. For a read that must not touch the file, use
-        read_only().
+        Validates tool_use/tool_result pairing. Messages the repair appends
+        go through `save`, so the saved transcript matches the history the
+        model is about to be given. For a read that must not repair, use the
+        messages as they are.
         """
-        store = cls._load(path, bind=True)
+        store = cls(save=save)
+        store._messages = list(messages)
         store._validate_tool_pairs()
         store._heal_trailing_user_message()
-        return store
-
-    @classmethod
-    def read_only(cls, path: Path) -> "MessageStore":
-        """Load a transcript for inspection — never writes to `path`.
-
-        Same parsing as from_file(), but no healing: the messages are the
-        records as written. A run may be going while this reads, so a
-        trailing user message or a tool call without its result yet is the
-        live state, not a crash to repair. The store has no path.
-        """
-        return cls._load(path, bind=False)
-
-    @classmethod
-    def _load(cls, path: Path, *, bind: bool) -> "MessageStore":
-        store = cls(path=path if bind else None)
-
-        if path.exists():
-            lines = path.read_text().splitlines()
-            for i, raw in enumerate(lines):
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    store._messages.append(Message.model_validate_json(raw))
-                except Exception as e:
-                    if i == len(lines) - 1:
-                        logger.warning(
-                            "Skipping corrupt last line in %s "
-                            "(likely crash artifact): %s",
-                            path,
-                            e,
-                        )
-                    else:
-                        raise ValueError(
-                            f"Corrupt message at line {i + 1} in {path}: {e}"
-                        ) from e
         return store
 
     def _validate_tool_pairs(self) -> None:

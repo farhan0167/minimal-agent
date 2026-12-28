@@ -1,5 +1,29 @@
+from minimal_agent.agent import FileStorage, Recording
 from minimal_agent.agent.message_store import MessageStore
 from minimal_agent.llm.types import Message, Role, ToolCall
+
+SESSION = "s1"
+
+
+def _path(tmp_path):
+    """Where FileStorage keeps the session's transcript."""
+    path = tmp_path / SESSION / "messages.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _store(tmp_path) -> MessageStore:
+    """A store that saves each message, as a session's does."""
+    recording = Recording(FileStorage(tmp_path), SESSION)
+    return MessageStore(save=recording.save_message)
+
+
+async def _resume(tmp_path) -> MessageStore:
+    """The store a resumed session gets: the saved messages, repaired."""
+    recording = Recording(FileStorage(tmp_path), SESSION)
+    return MessageStore.resume(
+        await recording.read_messages(), save=recording.save_message
+    )
 
 
 def test_append_and_ordering():
@@ -34,8 +58,8 @@ def test_empty_store():
 
 
 def test_append_writes_to_disk(tmp_path):
-    path = tmp_path / "messages.jsonl"
-    store = MessageStore(path=path)
+    path = _path(tmp_path)
+    store = _store(tmp_path)
 
     store.append(Message(role=Role.USER, content="hello"))
     store.append(Message(role=Role.ASSISTANT, content="world"))
@@ -47,34 +71,32 @@ def test_append_writes_to_disk(tmp_path):
     assert Message.model_validate_json(lines[1]).content == "world"
 
 
-def test_from_file_round_trip(tmp_path):
-    path = tmp_path / "messages.jsonl"
-    store = MessageStore(path=path)
+async def test_resume_round_trip(tmp_path):
+    store = _store(tmp_path)
     store.append(Message(role=Role.USER, content="q"))
     store.append(Message(role=Role.ASSISTANT, content="a"))
 
-    loaded = MessageStore.from_file(path)
+    loaded = await _resume(tmp_path)
 
     assert len(loaded) == 2
     assert loaded.messages[0].content == "q"
     assert loaded.messages[1].content == "a"
 
 
-def test_reasoning_survives_round_trip_but_never_replays(tmp_path):
+async def test_reasoning_survives_round_trip_but_never_replays(tmp_path):
     """Reasoning is persisted for display, but stripped on the way to the model.
 
     See reasoning-support.md: stored + shown, never replayed.
     """
     from minimal_agent.llm.llm import LLM
 
-    path = tmp_path / "messages.jsonl"
-    store = MessageStore(path=path)
+    store = _store(tmp_path)
     store.append(
         Message(role=Role.ASSISTANT, content="answer", reasoning="my thinking")
     )
 
     # Persisted to disk and reloads with the trace intact.
-    loaded = MessageStore.from_file(path)
+    loaded = await _resume(tmp_path)
     assert loaded.messages[0].reasoning == "my thinking"
     assert loaded.messages[0].content == "answer"
 
@@ -84,9 +106,9 @@ def test_reasoning_survives_round_trip_but_never_replays(tmp_path):
     assert "reasoning" not in wire
 
 
-def test_from_file_nonexistent_path(tmp_path):
-    path = tmp_path / "does_not_exist.jsonl"
-    store = MessageStore.from_file(path)
+async def test_resume_nonexistent_path(tmp_path):
+    path = _path(tmp_path)
+    store = await _resume(tmp_path)
 
     assert len(store) == 0
 
@@ -96,16 +118,16 @@ def test_from_file_nonexistent_path(tmp_path):
     assert len(path.read_text().strip().splitlines()) == 1
 
 
-def test_append_after_from_file_only_writes_new(tmp_path):
-    path = tmp_path / "messages.jsonl"
+async def test_append_after_from_file_only_writes_new(tmp_path):
+    path = _path(tmp_path)
 
     # Write two messages
-    store = MessageStore(path=path)
+    store = _store(tmp_path)
     store.append(Message(role=Role.USER, content="one"))
     store.append(Message(role=Role.ASSISTANT, content="two"))
 
     # Reload and append one more
-    loaded = MessageStore.from_file(path)
+    loaded = await _resume(tmp_path)
     loaded.append(Message(role=Role.USER, content="three"))
 
     # File should have exactly 3 lines, not 5
@@ -121,23 +143,23 @@ def test_in_memory_store_no_files(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_from_file_corrupt_last_line(tmp_path):
-    path = tmp_path / "messages.jsonl"
+async def test_resume_corrupt_last_line(tmp_path):
+    path = _path(tmp_path)
     # Use an assistant message so the trailing-user heal doesn't fire — this
     # test is specifically about skipping a corrupt last line, not healing.
     msg = Message(role=Role.ASSISTANT, content="good")
     path.write_text(msg.model_dump_json() + "\n" + "this is not json\n")
 
-    store = MessageStore.from_file(path)
+    store = await _resume(tmp_path)
 
     assert len(store) == 1
     assert store.messages[0].content == "good"
 
 
-def test_from_file_corrupt_mid_line(tmp_path):
+async def test_resume_corrupt_mid_line(tmp_path):
     import pytest
 
-    path = tmp_path / "messages.jsonl"
+    path = _path(tmp_path)
     good = Message(role=Role.USER, content="good")
     path.write_text(
         good.model_dump_json()
@@ -147,25 +169,25 @@ def test_from_file_corrupt_mid_line(tmp_path):
         + "\n"
     )
 
-    with pytest.raises(ValueError, match="Corrupt message at line 2"):
-        MessageStore.from_file(path)
+    with pytest.raises(ValueError, match="Corrupt message 2"):
+        await _resume(tmp_path)
 
 
-def test_from_file_orphaned_tool_result(tmp_path):
+async def test_resume_orphaned_tool_result(tmp_path):
     import pytest
 
-    path = tmp_path / "messages.jsonl"
+    path = _path(tmp_path)
     # A tool result with no preceding tool call
     orphan = Message(role=Role.TOOL, tool_call_id="tc_999", content="result")
     path.write_text(orphan.model_dump_json() + "\n")
 
     with pytest.raises(ValueError, match="Orphaned tool result"):
-        MessageStore.from_file(path)
+        await _resume(tmp_path)
 
 
-def test_from_file_orphaned_tool_call_at_tail_healed(tmp_path):
+async def test_resume_orphaned_tool_call_at_tail_healed(tmp_path):
     """Interrupted tool calls at the tail get synthetic error results appended."""
-    path = tmp_path / "messages.jsonl"
+    path = _path(tmp_path)
 
     assistant = Message(
         role=Role.ASSISTANT,
@@ -182,7 +204,7 @@ def test_from_file_orphaned_tool_call_at_tail_healed(tmp_path):
         assistant.model_dump_json() + "\n" + result_1.model_dump_json() + "\n"
     )
 
-    store = MessageStore.from_file(path)
+    store = await _resume(tmp_path)
 
     # Original 2 messages + 2 synthetic interrupt results
     assert len(store) == 4
@@ -206,11 +228,11 @@ def test_from_file_orphaned_tool_call_at_tail_healed(tmp_path):
     ]
 
 
-def test_from_file_orphaned_tool_call_mid_conversation(tmp_path):
+async def test_resume_orphaned_tool_call_mid_conversation(tmp_path):
     """Orphaned tool calls mid-conversation (not at tail) are corruption."""
     import pytest
 
-    path = tmp_path / "messages.jsonl"
+    path = _path(tmp_path)
 
     # Assistant requests tool call, no result follows, then a new user message
     assistant = Message(
@@ -239,12 +261,12 @@ def test_from_file_orphaned_tool_call_mid_conversation(tmp_path):
     )
 
     with pytest.raises(ValueError, match="mid-conversation"):
-        MessageStore.from_file(path)
+        await _resume(tmp_path)
 
 
-def test_from_file_all_tool_calls_orphaned_at_tail(tmp_path):
+async def test_resume_all_tool_calls_orphaned_at_tail(tmp_path):
     """All tool calls orphaned (none completed) — all get healed."""
-    path = tmp_path / "messages.jsonl"
+    path = _path(tmp_path)
 
     assistant = Message(
         role=Role.ASSISTANT,
@@ -257,15 +279,15 @@ def test_from_file_all_tool_calls_orphaned_at_tail(tmp_path):
 
     path.write_text(assistant.model_dump_json() + "\n")
 
-    store = MessageStore.from_file(path)
+    store = await _resume(tmp_path)
 
     assert len(store) == 3  # 1 assistant + 2 synthetic
     synthetic_ids = {m.tool_call_id for m in store.messages if m.role == Role.TOOL}
     assert synthetic_ids == {"tc_1", "tc_2"}
 
 
-def test_from_file_valid_tool_pairs(tmp_path):
-    path = tmp_path / "messages.jsonl"
+async def test_resume_valid_tool_pairs(tmp_path):
+    path = _path(tmp_path)
 
     assistant = Message(
         role=Role.ASSISTANT,
@@ -278,16 +300,16 @@ def test_from_file_valid_tool_pairs(tmp_path):
         assistant.model_dump_json() + "\n" + tool_result.model_dump_json() + "\n"
     )
 
-    store = MessageStore.from_file(path)
+    store = await _resume(tmp_path)
     assert len(store) == 2
 
 
-def test_from_file_heals_trailing_user_message(tmp_path):
+async def test_resume_heals_trailing_user_message(tmp_path):
     """A session ending on an unanswered user message (mid-stream interrupt
     artifact) gets a synthetic assistant marker appended so roles alternate."""
     from minimal_agent.agent.message_store import INTERRUPTED_RESPONSE_MARKER
 
-    path = tmp_path / "messages.jsonl"
+    path = _path(tmp_path)
     user = Message(role=Role.USER, content="hello")
     assistant = Message(role=Role.ASSISTANT, content="hi")
     user2 = Message(role=Role.USER, content="follow up")  # unanswered
@@ -300,32 +322,32 @@ def test_from_file_heals_trailing_user_message(tmp_path):
         + "\n"
     )
 
-    store = MessageStore.from_file(path)
+    store = await _resume(tmp_path)
 
     assert len(store) == 4
     assert store.messages[-1].role == Role.ASSISTANT
     assert store.messages[-1].content == INTERRUPTED_RESPONSE_MARKER
     # The heal is persisted, not just in-memory.
-    reloaded = MessageStore.from_file(path)
+    reloaded = await _resume(tmp_path)
     assert len(reloaded) == 4
 
 
-def test_from_file_does_not_heal_when_assistant_is_last(tmp_path):
+async def test_resume_does_not_heal_when_assistant_is_last(tmp_path):
     """A normally-terminated conversation (ends on assistant) is untouched."""
-    path = tmp_path / "messages.jsonl"
+    path = _path(tmp_path)
     user = Message(role=Role.USER, content="hello")
     assistant = Message(role=Role.ASSISTANT, content="hi")
     path.write_text(user.model_dump_json() + "\n" + assistant.model_dump_json() + "\n")
 
-    store = MessageStore.from_file(path)
+    store = await _resume(tmp_path)
     assert len(store) == 2
     assert store.messages[-1].role == Role.ASSISTANT
 
 
-def test_from_file_empty_is_not_healed(tmp_path):
+async def test_resume_empty_is_not_healed(tmp_path):
     """An empty session stays empty — nothing to heal."""
-    path = tmp_path / "messages.jsonl"
+    path = _path(tmp_path)
     path.write_text("")
 
-    store = MessageStore.from_file(path)
+    store = await _resume(tmp_path)
     assert len(store) == 0

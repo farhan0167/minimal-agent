@@ -1,13 +1,15 @@
 # Examples
 
-Two self-contained, runnable starting points. Each is one `main.py` that wires
-up an `Agent`, hands it to an `App`, and serves it — API plus bundled chat web
-UI — from one process on one port.
+Self-contained, runnable starting points. The first two are one `main.py`
+that wires up an `Agent`, hands it to an `App`, and serves it — API plus
+bundled chat web UI — from one process on one port. The third runs the same
+kind of app in several processes, on Postgres.
 
 | Example | What it is |
 |---|---|
 | [swe_agent/](swe_agent/) | A software engineer: file read/write/edit, shell, search, web, sub-agents |
 | [research_agent/](research_agent/) | A researcher: web search + read-only files, reasoning turned on, MCP servers loaded from `.minimal_agent/mcp.json` when present |
+| [postgres/](postgres/) | A follow-up assistant (reminders, watching pages, waiting for deploys) run by a web app and two workers that share its chats through Postgres, all in Docker |
 
 ## Quick start
 

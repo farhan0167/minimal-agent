@@ -50,7 +50,7 @@ async def _session_with_one_call(tmp_path, **create_overrides):
         behavior_prompt="you are helpful",
     )
     defaults.update(create_overrides)
-    session = SessionManager(base_dir=tmp_path).create_session(**defaults)
+    session = await SessionManager(base_dir=tmp_path).create_session(**defaults)
     events = session.context.events
     events.emit(
         RunStart(
@@ -74,8 +74,8 @@ async def test_reconstruct_call_matches_assembled_output(tmp_path):
         tmp_path, workspace_root=str(ws), context_sources=[_RunSource()]
     )
 
-    (record,) = read_call_records(session.session_dir)
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    (record,) = await read_call_records(session.scope.recording)
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert result.messages == assembled
     assert result.verified
@@ -88,8 +88,8 @@ async def test_reconstruct_call_matches_assembled_output(tmp_path):
 async def test_reconstruct_call_without_injection(tmp_path):
     session, assembled = await _session_with_one_call(tmp_path)
 
-    (record,) = read_call_records(session.session_dir)
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    (record,) = await read_call_records(session.scope.recording)
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert result.messages == assembled
     assert result.verified
@@ -101,36 +101,36 @@ async def test_reconstruct_unknown_call_id_raises(tmp_path):
     session, _ = await _session_with_one_call(tmp_path)
 
     with pytest.raises(CallRecordNotFoundError, match="nope"):
-        reconstruct_call(session.session_dir, "nope")
+        await reconstruct_call(session.scope.recording, "nope")
 
 
 async def test_tampered_transcript_reports_unverified_not_error(tmp_path):
     session, _ = await _session_with_one_call(tmp_path)
-    messages_path = session.session_dir / "messages.jsonl"
+    messages_path = tmp_path / session.session_id / "messages.jsonl"
     tampered = Message(role=Role.USER, content="something else entirely")
     messages_path.write_text(tampered.model_dump_json() + "\n")
 
-    (record,) = read_call_records(session.session_dir)
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    (record,) = await read_call_records(session.scope.recording)
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert not result.verified
     assert result.computed_sha256 != result.recorded_sha256
 
 
-def test_readers_return_empty_for_sessions_predating_the_artifacts(tmp_path):
-    session = SessionManager(base_dir=tmp_path).create_session(
+async def test_readers_return_empty_for_sessions_predating_the_artifacts(tmp_path):
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai"
     )
-    (session.session_dir / "events.jsonl").unlink()
+    (tmp_path / session.session_id / "events.jsonl").unlink()
 
-    assert read_events(session.session_dir) == []
-    assert read_call_records(session.session_dir) == []
+    assert await read_events(session.scope.recording) == []
+    assert await read_call_records(session.scope.recording) == []
 
 
 async def test_read_events_returns_timeline_in_order(tmp_path):
     session, _ = await _session_with_one_call(tmp_path)
 
-    events = read_events(session.session_dir)
+    events = await read_events(session.scope.recording)
 
     assert [e["type"] for e in events] == [
         "session.created",
@@ -190,7 +190,7 @@ async def _run_two_call_session(tmp_path):
 async def test_session_runs_joins_everything(tmp_path):
     session = await _run_two_call_session(tmp_path)
 
-    (run,) = session_runs(session.session_dir)
+    (run,) = await session_runs(session.scope.recording)
 
     assert run.model == "test-model"
     assert run.backend == "openai"
@@ -226,13 +226,13 @@ async def test_session_runs_joins_everything(tmp_path):
 
 async def test_session_runs_degraded_direct_assemble(tmp_path):
     # A host calling assemble() directly, with no run.start ever emitted.
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="you are helpful"
     )
     session.context.add(Message(role=Role.USER, content="what changed?"))
     await session.context.assemble()
 
-    (run,) = session_runs(session.session_dir)
+    (run,) = await session_runs(session.scope.recording)
 
     # No run row exists: frame metadata is null, and reconstruction can't
     # recover the system prompt — the call is unverified but still surfaced.
@@ -245,15 +245,15 @@ async def test_session_runs_degraded_direct_assemble(tmp_path):
     assert call.latency_ms is None
 
 
-def test_session_runs_empty_session(tmp_path):
-    session = SessionManager(base_dir=tmp_path).create_session(
+async def test_session_runs_empty_session(tmp_path):
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai"
     )
-    assert session_runs(session.session_dir) == []
+    assert await session_runs(session.scope.recording) == []
 
 
 async def test_reconstruct_carries_fingerprint_and_parsed_tools(tmp_path):
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai"
     )
     session.context.events.emit(
@@ -268,8 +268,8 @@ async def test_reconstruct_carries_fingerprint_and_parsed_tools(tmp_path):
     session.context.add(Message(role=Role.USER, content="hi"))
     await session.context.assemble()
 
-    (record,) = read_call_records(session.session_dir)
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    (record,) = await read_call_records(session.scope.recording)
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert result.verified
     assert result.model == "test-model"
@@ -282,7 +282,7 @@ async def test_reconstruct_carries_fingerprint_and_parsed_tools(tmp_path):
 
 async def test_reconstruct_call_in_child_scope_resolves_root_blobs(tmp_path):
     """Children share the session root's blobs/ — reconstruction walks up."""
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="root sys"
     )
 
@@ -301,16 +301,17 @@ async def test_reconstruct_call_in_child_scope_resolves_root_blobs(tmp_path):
         assembled = await ctx.assemble()
         child.events.emit(RunEnd(status=RunEndStatus.COMPLETED, calls=1, duration_ms=1))
 
-    assert not (child.dir / "blobs").exists()  # kit has no local blob store
-    (record,) = read_call_records(child.dir)
-    result = reconstruct_call(child.dir, record["call_id"])
+    child_dir = tmp_path / session.session_id / "agents" / child.recording.scope
+    assert not (child_dir / "blobs").exists()  # kit has no local blob store
+    (record,) = await read_call_records(child.recording)
+    result = await reconstruct_call(child.recording, record["call_id"])
     assert result.verified
     assert result.messages == assembled
     assert result.messages[0].content == "child sys"
 
 
 async def test_session_runs_surfaces_spawned_agents(tmp_path):
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="sys"
     )
     scope = session.scope
@@ -329,7 +330,7 @@ async def test_session_runs_surfaces_spawned_agents(tmp_path):
     with scope.child(spawned_by="spawn_agents", task="sub task", tool_call_id="tc_1"):
         pass
 
-    (run,) = session_runs(session.session_dir)
+    (run,) = await session_runs(session.scope.recording)
     (call,) = run.calls
     (agent,) = call.spawned_agents
     assert agent.spawned_by == "spawn_agents"
@@ -341,7 +342,7 @@ async def test_session_runs_surfaces_spawned_agents(tmp_path):
 async def test_tool_end_children_surface_in_tool_executions(tmp_path):
     from minimal_agent.events import ToolEnd, ToolStart
 
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="sys"
     )
     scope = session.scope
@@ -367,7 +368,7 @@ async def test_tool_end_children_surface_in_tool_executions(tmp_path):
         )
     )
 
-    (run,) = session_runs(session.session_dir)
+    (run,) = await session_runs(session.scope.recording)
     (execution,) = run.calls[0].tool_executions
     assert execution.children == ["a-11112222"]
 
@@ -375,7 +376,7 @@ async def test_tool_end_children_surface_in_tool_executions(tmp_path):
 async def test_single_run_scopes_to_one_run(tmp_path):
     """single_run returns exactly the run asked for, matching what
     session_runs produces for that id — across a session with two runs."""
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="sys"
     )
     scope = session.scope
@@ -396,25 +397,25 @@ async def test_single_run_scopes_to_one_run(tmp_path):
         await session.context.assemble()
         scope.events.emit(RunEnd(status=RunEndStatus.COMPLETED, calls=1, duration_ms=1))
 
-    all_runs = {r.run_id: r for r in session_runs(session.session_dir)}
+    all_runs = {r.run_id: r for r in await session_runs(session.scope.recording)}
     assert set(all_runs) == set(run_ids)
 
     for run_id in run_ids:
-        one = single_run(session.session_dir, run_id)
+        one = await single_run(session.scope.recording, run_id)
         assert one == all_runs[run_id]
 
 
-def test_single_run_unknown_id_returns_none(tmp_path):
-    session = SessionManager(base_dir=tmp_path).create_session(
+async def test_single_run_unknown_id_returns_none(tmp_path):
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="sys"
     )
-    assert single_run(session.session_dir, "r-does-not-exist") is None
+    assert await single_run(session.scope.recording, "r-does-not-exist") is None
 
 
 async def test_run_summaries_index_matches_session_runs(tmp_path):
     """run_summaries lists exactly the runs single_run can resolve, in order,
     with outcome facts — but without reconstructing any call."""
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="sys"
     )
     scope = session.scope
@@ -434,7 +435,7 @@ async def test_run_summaries_index_matches_session_runs(tmp_path):
         await session.context.assemble()
         scope.events.emit(RunEnd(status=RunEndStatus.COMPLETED, calls=1, duration_ms=1))
 
-    summaries = run_summaries(session.session_dir)
+    summaries = await run_summaries(session.scope.recording)
     assert [s.run_id for s in summaries] == run_ids  # run order preserved
     first = summaries[0]
     assert first.model == "test-model"
@@ -443,29 +444,29 @@ async def test_run_summaries_index_matches_session_runs(tmp_path):
     assert first.calls == 1
     # The index lists exactly what single_run() can resolve.
     for s in summaries:
-        assert single_run(session.session_dir, s.run_id) is not None
+        assert await single_run(session.scope.recording, s.run_id) is not None
 
 
 async def test_run_summaries_includes_degraded_run(tmp_path):
     """A run recorded without a run frame (direct assemble()) has no
     runs.jsonl row but still shows up in the index with null metadata."""
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="sys"
     )
     session.context.add(Message(role=Role.USER, content="go"))
     await session.context.assemble()  # no RunStart emitted → degraded run
 
-    (summary,) = run_summaries(session.session_dir)
+    (summary,) = await run_summaries(session.scope.recording)
     assert summary.status is None
     assert summary.model is None
     # Still resolvable through the per-run reader.
-    assert single_run(session.session_dir, summary.run_id) is not None
+    assert await single_run(session.scope.recording, summary.run_id) is not None
 
 
 async def test_find_agent_scope_resolves_nested_agent_by_id(tmp_path):
     """A spawned agent's scope is findable by id at any depth, and the same
     per-run readers apply to it directly."""
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model", backend="openai", behavior_prompt="root sys"
     )
 
@@ -487,22 +488,24 @@ async def test_find_agent_scope_resolves_nested_agent_by_id(tmp_path):
             grandchild.events.emit(
                 RunEnd(status=RunEndStatus.COMPLETED, calls=1, duration_ms=1)
             )
-            gc_id = grandchild.dir.name  # scope dir is named a-<id>
-        child_id = child.dir.name
+            gc_scope = grandchild.recording.scope  # a-<child id>/a-<id>
+        child_scope = child.recording.scope
+    child_id, gc_id = child_scope, gc_scope.split("/")[-1]
 
     # Both agents resolve by id, wherever they sit in the tree.
-    assert find_agent_scope(session.session_dir, child_id) == child.dir
-    gc_dir = find_agent_scope(session.session_dir, gc_id)
-    assert gc_dir == grandchild.dir
+    found = await find_agent_scope(session.scope.recording, child_id)
+    assert found.scope == child_scope
+    gc = await find_agent_scope(session.scope.recording, gc_id)
+    assert gc.scope == gc_scope
 
     # The nested agent's own run reconstructs through the same readers.
-    (summary,) = run_summaries(gc_dir)
-    run = single_run(gc_dir, summary.run_id)
+    (summary,) = await run_summaries(gc)
+    run = await single_run(gc, summary.run_id)
     (call,) = run.calls
     assert call.input.verified
     assert call.input.messages[0].content == "gc sys"
 
-    assert find_agent_scope(session.session_dir, "a-nope") is None
+    assert await find_agent_scope(session.scope.recording, "a-nope") is None
 
 
 # ---- reconstruction under a custom projection ------------------------------
@@ -558,7 +561,7 @@ class _ReorderingContext(Context):
 
 
 async def _session_with_messages(tmp_path, context_cls, n=5):
-    session = SessionManager(base_dir=tmp_path).create_session(
+    session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model",
         backend="openai",
         behavior_prompt="you are helpful",
@@ -586,10 +589,10 @@ async def test_reconstruct_replays_a_windowed_projection_verbatim(tmp_path):
     windowed session reconstructs exactly — and verifies."""
     session, assembled = await _session_with_messages(tmp_path, _WindowedContext)
 
-    (record,) = read_call_records(session.session_dir)
+    (record,) = await read_call_records(session.scope.recording)
     assert record["projected"] == [[3, 5]]  # the last two of five, not [0, 5]
 
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert result.messages == assembled
     assert result.verified
@@ -601,10 +604,10 @@ async def test_synthesizing_projection_rebuilds_from_blobs(tmp_path):
     even a wholly synthetic projection reconstructs and verifies."""
     session, assembled = await _session_with_messages(tmp_path, _SummarizingContext)
 
-    (record,) = read_call_records(session.session_dir)
+    (record,) = await read_call_records(session.scope.recording)
     assert [set(e) for e in record["projected"]] == [{"blob"}]
 
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert result.messages == assembled
     assert result.verified
@@ -619,14 +622,14 @@ async def test_eliding_projection_rebuilds_the_elided_content(tmp_path):
     durable store."""
     session, assembled = await _session_with_messages(tmp_path, _ElidingContext, n=5)
 
-    (record,) = read_call_records(session.session_dir)
+    (record,) = await read_call_records(session.scope.recording)
     # Three rewritten messages by value, then the two untouched ones by range.
     assert record["projected"] == [
         *[{"blob": ANY}] * 3,
         [3, 5],
     ]
 
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert result.messages == assembled
     assert result.verified
@@ -649,10 +652,10 @@ async def test_reordering_projection_records_ranges_in_projected_order(tmp_path)
     could not express."""
     session, assembled = await _session_with_messages(tmp_path, _ReorderingContext)
 
-    (record,) = read_call_records(session.session_dir)
+    (record,) = await read_call_records(session.scope.recording)
     assert record["projected"] == [[3, 5], [0, 3]]
 
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert result.messages == assembled
     assert result.verified
@@ -664,11 +667,11 @@ async def test_selecting_projection_writes_no_blobs(tmp_path):
     equivalent to a pre-v3 one, and interns nothing."""
     session, _ = await _session_with_messages(tmp_path, _WindowedContext)
 
-    (record,) = read_call_records(session.session_dir)
+    (record,) = await read_call_records(session.scope.recording)
     assert record["projected"] == [[3, 5]]
 
     # Only the run's own blobs (system prompt, tool schemas) — no message ones.
-    blobs = session.session_dir / "blobs"
+    blobs = tmp_path / session.session_id / "blobs"
     assert len(list(blobs.iterdir())) == 2
 
 
@@ -678,12 +681,14 @@ async def test_identically_elided_messages_share_one_blob(tmp_path):
     session, _ = await _session_with_messages(tmp_path, _ElidingContext, n=5)
     await session.context.assemble()  # a second call, eliding identically
 
-    first, second = read_call_records(session.session_dir)
+    first, second = await read_call_records(session.scope.recording)
     refs = [e["blob"] for e in first["projected"] if isinstance(e, dict)]
     assert refs == [e["blob"] for e in second["projected"] if isinstance(e, dict)]
 
     for ref in set(refs):
-        assert (session.session_dir / "blobs" / ref.removeprefix("sha256:")).exists()
+        assert (
+            tmp_path / session.session_id / "blobs" / ref.removeprefix("sha256:")
+        ).exists()
     # Three distinct elided messages, written once each despite two calls.
     assert len(set(refs)) == 3
 
@@ -693,13 +698,13 @@ async def test_legacy_null_projection_stays_unverifiable(tmp_path):
     never persisted, so it does not retroactively become rebuildable — it
     reconstructs unverified, with the reason."""
     session, _ = await _session_with_messages(tmp_path, _WindowedContext)
-    calls = session.session_dir / "calls.jsonl"
+    calls = tmp_path / session.session_id / "calls.jsonl"
     record = json.loads(calls.read_text())
     record["v"] = 2
     record["projected"] = None
     calls.write_text(json.dumps(record) + "\n")
 
-    result = reconstruct_call(session.session_dir, record["call_id"])
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
 
     assert not result.verified
     assert "not expressible as store ranges" in result.unverified_reason

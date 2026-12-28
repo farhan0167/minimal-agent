@@ -91,10 +91,13 @@ class Worker:
         agent, session = await open_session(
             self.agents, claim.session_id, wakeup=wakeup
         )
-        await self.add_to_transcript(claim, agent, session)
-        if needs_reply(session):
-            await self.run_agent(claim, agent, session)
-            save_model_choice(claim, session)
+        try:
+            await self.add_to_transcript(claim, agent, session)
+            if needs_reply(session):
+                await self.run_agent(claim, agent, session)
+                save_model_choice(claim, session)
+        finally:
+            await asyncio.shield(session.flush())
 
     def llm_for(self, claim: Claim, agent: Agent, session: Session) -> LLM | None:
         """The LLM to override the agent's with for the session's model,
@@ -120,9 +123,10 @@ class Worker:
     async def add_to_transcript(
         self, claim: Claim, agent: Agent, session: Session
     ) -> None:
-        """Each item becomes a message. An APPROVAL item is applied first:
-        if it allowed a waiting call, the call runs here and the message has
-        its result. One for a call that isn't waiting adds nothing."""
+        """Each item becomes a message, saved before the item is marked
+        delivered. An APPROVAL item is applied first: if it allowed a
+        waiting call, the call runs here and the message has its result.
+        One for a call that isn't waiting adds nothing."""
         for item in claim.undelivered():
             if item.kind == InboxKind.APPROVAL:
                 message = await apply_decision(item.decision, agent, session)
@@ -130,6 +134,7 @@ class Worker:
                 message = item.to_message()
             if message is not None:
                 session.context.add(message)
+                await session.flush()
             await self.inbox.mark_delivered(claim, [item])
             if message is not None:
                 await publish_delivered(self.feed, claim, item, message)

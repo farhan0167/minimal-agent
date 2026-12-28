@@ -1,20 +1,23 @@
 """Observability routes — the session's event trace and call audit.
 
-Read-only views over the artifacts the framework records next to
-messages.jsonl: the timeline (events.jsonl), the audit records
-(calls.jsonl), on-demand byte-exact reconstruction of what the model saw
-on any recorded call, and the holistic runs view that joins all of it.
+Read-only views over what the framework records beside each transcript:
+the timeline (events), the audit records (calls), on-demand byte-exact
+reconstruction of what the model saw on any recorded call, and the
+holistic runs view that joins all of it.
 
 A spawned sub-agent records the same artifact kit under its own scope, so
 the runs index and per-run view are also served for any agent by id via
 the `/agents/{agent_id}/...` routes — the same shapes, one scope down.
 """
 
-from pathlib import Path
-
 from fastapi import APIRouter, Depends, HTTPException
 
-from ...agent import SessionManager
+from ...agent import (
+    BlobNotFoundError,
+    Recording,
+    SessionManager,
+    SessionNotFoundError,
+)
 from ...audit import (
     CallRecordNotFoundError,
     ReconstructedCall,
@@ -46,23 +49,24 @@ from ..schemas import (
 router = APIRouter(prefix="/sessions", tags=["observability"])
 
 
-def _session_dir(manager: SessionManager, session_id: str) -> Path:
-    session_dir = manager.base_dir / session_id
-    if not session_dir.is_dir():
-        raise HTTPException(status_code=404, detail="Session not found")
-    return session_dir
+async def _session(manager: SessionManager, session_id: str) -> Recording:
+    try:
+        await manager.read_meta(session_id)
+    except SessionNotFoundError as e:
+        raise HTTPException(status_code=404, detail="Session not found") from e
+    return manager.recording(session_id)
 
 
-def _agent_dir(manager: SessionManager, session_id: str, agent_id: str) -> Path:
-    """The recording scope of a spawned agent, resolved by id anywhere in the
+async def _agent(manager: SessionManager, session_id: str, agent_id: str) -> Recording:
+    """The recording of a spawned agent, resolved by id anywhere in the
     session's tree. 404 if the session or the agent is unknown."""
-    scope_dir = find_agent_scope(_session_dir(manager, session_id), agent_id)
-    if scope_dir is None:
+    recording = await find_agent_scope(await _session(manager, session_id), agent_id)
+    if recording is None:
         raise HTTPException(status_code=404, detail="Agent not found")
-    return scope_dir
+    return recording
 
 
-def _runs_index(scope_dir: Path) -> list[RunSummaryResponse]:
+async def _runs_index(recording: Recording) -> list[RunSummaryResponse]:
     """The cheap per-run index for any scope (session root or a sub-agent)."""
     return [
         RunSummaryResponse(
@@ -74,15 +78,15 @@ def _runs_index(scope_dir: Path) -> list[RunSummaryResponse]:
             calls=s.calls,
             duration_ms=s.duration_ms,
         )
-        for s in run_summaries(scope_dir)
+        for s in await run_summaries(recording)
     ]
 
 
-def _one_run(scope_dir: Path, run_id: str) -> RunViewResponse:
+async def _one_run(recording: Recording, run_id: str) -> RunViewResponse:
     """One run's full view for any scope; 404 unknown, 422 unreconstructible."""
     try:
-        run = single_run(scope_dir, run_id)
-    except FileNotFoundError as e:
+        run = await single_run(recording, run_id)
+    except BlobNotFoundError as e:
         raise HTTPException(
             status_code=422, detail=f"Run not reconstructible: {e}"
         ) from e
@@ -179,7 +183,9 @@ async def list_events_route(
     session_id: str, manager: SessionManager = Depends(get_manager)
 ):
     """The session timeline: what happened, in order, with timestamps."""
-    return EventListResponse(events=read_events(_session_dir(manager, session_id)))
+    return EventListResponse(
+        events=await read_events(await _session(manager, session_id))
+    )
 
 
 @router.get("/{session_id}/calls", response_model=CallRecordListResponse)
@@ -189,7 +195,7 @@ async def list_calls_route(
     """The raw audit records — one per LLM call, joined to the timeline
     by call_id."""
     return CallRecordListResponse(
-        calls=read_call_records(_session_dir(manager, session_id))
+        calls=await read_call_records(await _session(manager, session_id))
     )
 
 
@@ -198,10 +204,10 @@ async def list_runs_route(
     session_id: str, manager: SessionManager = Depends(get_manager)
 ):
     """The runs index: one summary row per run — id, model, outcome — in run
-    order. Cheap by design (reads runs.jsonl, reconstructs nothing); fetch a
+    order. Cheap by design (reads the runs log, reconstructs nothing); fetch a
     run's full calls with GET /runs/{run_id}.
     """
-    return RunListResponse(runs=_runs_index(_session_dir(manager, session_id)))
+    return RunListResponse(runs=await _runs_index(await _session(manager, session_id)))
 
 
 @router.get("/{session_id}/runs/{run_id}", response_model=RunViewResponse)
@@ -217,7 +223,7 @@ async def get_run_route(
     one is the slow path this avoids. Prefer this over /runs when you already
     know the run you want.
     """
-    return _one_run(_session_dir(manager, session_id), run_id)
+    return await _one_run(await _session(manager, session_id), run_id)
 
 
 @router.get("/{session_id}/agents/{agent_id}/runs", response_model=AgentRunListResponse)
@@ -231,9 +237,9 @@ async def list_agent_runs_route(
     ride along in `agent`. Fetch a run's full calls with
     GET /agents/{agent_id}/runs/{run_id}.
     """
-    scope_dir = _agent_dir(manager, session_id, agent_id)
+    recording = await _agent(manager, session_id, agent_id)
     return AgentRunListResponse(
-        agent=read_agent_meta(scope_dir), runs=_runs_index(scope_dir)
+        agent=await read_agent_meta(recording), runs=await _runs_index(recording)
     )
 
 
@@ -249,7 +255,7 @@ async def get_agent_run_route(
 ):
     """One run inside a spawned sub-agent — the same holistic per-run view as
     GET /runs/{run_id}, scoped to the agent's own recording."""
-    return _one_run(_agent_dir(manager, session_id, agent_id), run_id)
+    return await _one_run(await _agent(manager, session_id, agent_id), run_id)
 
 
 @router.get(
@@ -262,12 +268,12 @@ async def reconstruct_call_route(
     manager: SessionManager = Depends(get_manager),
 ):
     """Rebuild, byte-exactly, what the model saw on one recorded call."""
-    session_dir = _session_dir(manager, session_id)
+    recording = await _session(manager, session_id)
     try:
-        result = reconstruct_call(session_dir, call_id)
+        result = await reconstruct_call(recording, call_id)
     except CallRecordNotFoundError as e:
         raise HTTPException(status_code=404, detail="Call record not found") from e
-    except FileNotFoundError as e:
+    except BlobNotFoundError as e:
         # A referenced blob is missing (e.g. a dangling ref from a failed
         # write) — the record exists but cannot be rebuilt.
         raise HTTPException(

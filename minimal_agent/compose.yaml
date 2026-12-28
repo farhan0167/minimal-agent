@@ -1,0 +1,20 @@
+# The database the Postgres tests run on. `make test-postgres` starts it and
+# runs them. Its data lives in memory and is gone once it stops.
+
+name: minimal-agent-tests
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test
+      POSTGRES_DB: agents
+    ports:
+      - "54329:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "test"]
+      interval: 1s
+      retries: 30
