@@ -46,7 +46,7 @@ cp .env.example .env
 import asyncio
 from pathlib import Path
 
-from minimal_agent import LLM, Agent, Message, Role, Settings
+from minimal_agent import LLM, Agent, LocalFiles, LocalShell, Message, Role, Settings
 from minimal_agent.tools.builtin import ReadFile, RunShell
 
 settings = Settings()
@@ -59,11 +59,9 @@ llm = LLM(
 
 agent = Agent(
     llm=llm,
-    tools=[
-        ReadFile(workspace_root=workspace, read_timestamps={}),
-        RunShell(workspace_root=workspace),
-    ],
-    workspace_root=workspace,
+    tools=[ReadFile(), RunShell()],
+    files=lambda session_id: LocalFiles(workspace),
+    shell=lambda session_id: LocalShell(workspace),
 )
 
 
@@ -150,7 +148,7 @@ Without the App, `MCPServers` does the same in code. Give it a settings store an
 import asyncio
 from pathlib import Path
 
-from minimal_agent import LLM, Agent, Message, Role, Settings
+from minimal_agent import LLM, Agent, LocalFiles, Message, Role, Settings
 from minimal_agent.settings_store import FileSettings, MemorySettings
 from minimal_agent.tools.builtin import ReadFile
 from minimal_agent.tools.mcp import MCPServers
@@ -159,8 +157,8 @@ settings = Settings()
 workspace = Path.cwd()
 agent = Agent(
     llm=LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND),
-    tools=[ReadFile(workspace_root=workspace, read_timestamps={})],
-    workspace_root=workspace,
+    tools=[ReadFile()],
+    files=lambda session_id: LocalFiles(workspace),
 )
 
 

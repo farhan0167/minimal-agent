@@ -33,7 +33,7 @@ Create a project that depends on `minimal_agent`, wire up the tools you want, an
 # my_app.py
 from pathlib import Path
 
-from minimal_agent import LLM, Agent, App, Settings
+from minimal_agent import LLM, Agent, App, LocalFiles, LocalShell, Settings
 from minimal_agent.tools.builtin import ReadFile, RunShell
 
 settings = Settings()
@@ -46,11 +46,9 @@ llm = LLM(
 
 agent = Agent(
     llm=llm,
-    tools=[
-        ReadFile(workspace_root=workspace, read_timestamps={}),
-        RunShell(workspace_root=workspace),
-    ],
-    workspace_root=workspace,
+    tools=[ReadFile(), RunShell()],
+    files=lambda session_id: LocalFiles(workspace),   # what read_file reads
+    shell=lambda session_id: LocalShell(workspace),   # where run_shell runs
 )
 
 app = App(agents=agent)          # or {"swe": swe_agent, "research": research_agent}
@@ -67,7 +65,7 @@ That's a working agent served over HTTP with a bundled chat web UI — one proce
 
 The import surface is two tiers.
 
-The **top-level package** is the curated common case: everything you need to build, run, and serve an agent — `Agent`, `LLM`, `Settings`, `settings`, `Backend`, `Message`, `Role`, `App` — plus the two extension points for writing a tool, `BaseTool` and `ToolContext`. Built-in tools come from `minimal_agent.tools.builtin` **by name, not by module layout**:
+The **top-level package** is the curated common case: everything you need to build, run, and serve an agent — `Agent`, `LLM`, `Settings`, `settings`, `Backend`, `Message`, `Role`, `App`, `LocalFiles`, `LocalShell` — plus the two extension points for writing a tool, `BaseTool` and `ToolContext`. Built-in tools come from `minimal_agent.tools.builtin` **by name, not by module layout**:
 
 ```python
 from minimal_agent import LLM, Agent, BaseTool, ToolContext
@@ -157,7 +155,7 @@ Sessions are persisted to disk automatically. To pick up where you left off:
 session = await agent.load_session("20260408-143022-a1b2")  # id from a previous create_session()
 ```
 
-The agent rebuilds the system prompt fresh against the session's persisted workspace (rebuild, don't restore — nothing stale is replayed) and raises `SessionConfigMismatchError` if the session was created for a different workspace or Context class. A session on another model resumes: the model is the session's own (`session.set_model(backend=..., model=...)`), and you run it with `agent.run(context, llm=...)`.
+The agent rebuilds the system prompt fresh (rebuild, don't restore — nothing stale is replayed), with the session's files and shell from the agent's `files` and `shell` functions, and raises `SessionConfigMismatchError` if the session was created with a different Context class. A session on another model resumes: the model is the session's own (`session.set_model(backend=..., model=...)`), and you run it with `agent.run(context, llm=...)`.
 
 ### Messages mid-run and stopping
 
@@ -173,7 +171,7 @@ The loop checks both at one point: after a batch of tool calls, once every call 
 import asyncio
 from pathlib import Path
 
-from minimal_agent import LLM, Agent, Message, Role, Settings
+from minimal_agent import LLM, Agent, LocalShell, Message, Role, Settings
 from minimal_agent.tools.builtin import RunShell
 
 
@@ -195,7 +193,9 @@ async def main() -> None:
     settings = Settings()
     workspace = Path.cwd()
     llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
-    agent = Agent(llm=llm, tools=[RunShell(workspace_root=workspace)], workspace_root=workspace)
+    agent = Agent(
+        llm=llm, tools=[RunShell()], shell=lambda session_id: LocalShell(workspace)
+    )
     session = await agent.create_session()
     session.context.add(Message(role=Role.USER, content="Count the Python files here, one folder at a time."))
 
@@ -230,7 +230,7 @@ Some calls need the user's permission first, such as `run_shell` with a command 
 import asyncio
 from pathlib import Path
 
-from minimal_agent import LLM, Agent, Message, Role, Settings
+from minimal_agent import LLM, Agent, LocalShell, Message, Role, Settings
 from minimal_agent.tools import Permission, PermissionRequest
 from minimal_agent.tools.builtin import RunShell
 
@@ -244,7 +244,9 @@ async def main() -> None:
     settings = Settings()
     workspace = Path.cwd()
     llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
-    agent = Agent(llm=llm, tools=[RunShell(workspace_root=workspace)], workspace_root=workspace)
+    agent = Agent(
+        llm=llm, tools=[RunShell()], shell=lambda session_id: LocalShell(workspace)
+    )
     session = await agent.create_session()
     session.context.add(Message(role=Role.USER, content="Delete the build folder."))
     async for message in agent.run(session.context, permission_callback=ask):
@@ -265,7 +267,6 @@ The callback used to take `(tool_name, description)` and return a bool. A callba
 ```python
 # hello.py
 import asyncio
-from pathlib import Path
 
 from minimal_agent import LLM, Agent, Settings
 from minimal_agent.sessions import (
@@ -281,7 +282,7 @@ async def main() -> None:
     settings = Settings()
     llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
     agents = {
-        "support": Agent(llm, tools=[], prompt="You answer support questions.", workspace_root=Path.cwd()),
+        "support": Agent(llm, tools=[], prompt="You answer support questions."),
     }
     inbox = LocalInbox()  # what's waiting for each session, saved in its folder
     feed = MemoryFeed()  # what each agent does, for watchers in this process
@@ -331,7 +332,7 @@ Give a hosted agent the `Sleep` and `CancelSleep` tools and it can wait on somet
 from minimal_agent.tools.builtin import CancelSleep, Sleep
 
 agents = {
-    "support": Agent(llm, tools=[Sleep(), CancelSleep()], prompt="You answer support questions.", workspace_root=Path.cwd()),
+    "support": Agent(llm, tools=[Sleep(), CancelSleep()], prompt="You answer support questions."),
 }
 ```
 
@@ -350,7 +351,7 @@ Give a hosted agent the `AskUser` tool and it can ask you something only you can
 from minimal_agent.tools.builtin import AskUser, CancelSleep, Sleep
 
 agents = {
-    "support": Agent(llm, tools=[Sleep(), CancelSleep(), AskUser()], prompt="You answer support questions.", workspace_root=Path.cwd()),
+    "support": Agent(llm, tools=[Sleep(), CancelSleep(), AskUser()], prompt="You answer support questions."),
 }
 ```
 
@@ -382,7 +383,7 @@ from pathlib import Path
 
 from fastapi import Request
 
-from minimal_agent import LLM, Agent, App, Settings
+from minimal_agent import LLM, Agent, App, LocalShell, Settings
 from minimal_agent.tools.builtin import CancelWait, Event, RunShell, WaitFor
 
 settings = Settings()
@@ -390,13 +391,13 @@ workspace = Path.cwd()
 agent = Agent(
     LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND),
     tools=[
-        RunShell(workspace_root=workspace),
+        RunShell(),
         WaitFor([
             Event("ci.finished", "a CI run finished; the text says whether it passed", key="the commit sha"),
         ]),
         CancelWait(),
     ],
-    workspace_root=workspace,
+    shell=lambda session_id: LocalShell(workspace),
 )
 app = App(agents=agent)
 
@@ -431,10 +432,10 @@ Give an agent `StartJob`, `JobOutput` and `StopJob` and it can run something slo
 ```python
 from minimal_agent.tools.builtin import JobOutput, StartJob, StopJob
 
-tools = [StartJob(workspace_root=workspace), JobOutput(), StopJob()]
+tools = [StartJob(), JobOutput(), StopJob()]
 ```
 
-`start_job` returns a job id at once. When the job ends, a hosted session gets a notification with its exit code and last lines of output; elsewhere the agent checks with `job_output`. `start_job` asks permission like `run_shell`. Jobs run in the worker's process and end when it stops.
+Jobs run in the session's shell, so the agent needs one (`shell=`, see [Files and shell](#files-and-shell)). `start_job` returns a job id at once. When the job ends, a hosted session gets a notification with its exit code and last lines of output; elsewhere the agent checks with `job_output`. `start_job` asks permission like `run_shell`. With `LocalShell`, jobs run in the worker's process and end when it stops, or when the session is deleted.
 
 ### The server
 
@@ -509,7 +510,7 @@ There's nothing to set up in the database. On startup, the tables are created in
 Things to know:
 
 - **Every process needs the same agents.** Use the same names and the same tools: any worker may run any session.
-- **Files and background jobs stay on their machine.** A session may run on a different worker each time, and each worker has its own disk and processes: the agent's workspace, its `state_dir`, and jobs started with `start_job`. Point the workspace at shared storage if file work must follow the session.
+- **Local files, shells and jobs stay on their machine.** A session may run on a different worker each time, and each worker has its own disk and processes: a `LocalFiles` folder, a `LocalShell` and its jobs, and the session's `state_dir`. Give `LocalFiles` a folder every worker mounts if file work must follow the session.
 - **Connect directly, or through a pooler in session mode.** A worker holds a lock on its connection for as long as it runs a session, and PgBouncer's default transaction mode breaks that.
 - **Stopping a worker is safe.** On Ctrl+C or SIGTERM (`docker stop`), its runs stop at their next step, and another worker carries them on.
 - **Failures are retried.** An error around the agent, such as the database going away, is retried 5 times with backoff, then the items are marked failed. Errors inside the agent end the run, as with files.
@@ -529,14 +530,14 @@ The agent owns its **identity** — the same agent instance can drive many sessi
 
 ### Session
 
-A `Session` is a single conversation. It holds the message history and metadata (model, backend, timestamps, token usage, workspace root). Sessions are created with `agent.create_session()` and resumed with `agent.load_session()` — the factories stamp the agent's identity onto the session, so the prompt, settings, and context sources are always consistent.
+A `Session` is a single conversation. It holds the message history and metadata (model, backend, timestamps, token usage). Sessions are created with `agent.create_session()` and resumed with `agent.load_session()` — the factories stamp the agent's identity onto the session, so the prompt, settings, and context sources are always consistent.
 
 Where sessions live — and how they're recorded — is a `SessionManager`. A default one records under `.minimal_agent/sessions/`; construct one only to change policy:
 
 ```python
 from minimal_agent import SessionManager
 
-agent = Agent(llm=llm, tools=[...], workspace_root=workspace,
+agent = Agent(llm=llm, tools=[...],
               session_manager=SessionManager(base_dir=Path("/srv/sessions")))
 recent = agent.session_manager.list_sessions()
 ```
@@ -555,7 +556,7 @@ The **projection** is the seam between the two: the store is the durable transcr
 
 | Facet | What it is |
 |---|---|
-| `session.workspace_root` | Where the agent *acts* — the user's world, shared across sessions |
+| `session.files`, `session.shell` | Where the agent *acts*: the session's files and shell, or `None` (see [Files and shell](#files-and-shell)) |
 | `session.state_dir` | Where the agent *remembers* — a per-session directory (`<session_dir>/state/`), yours to write, never touched by the framework, re-attached on `load_session()` |
 | `session.transcript` | The conversation so far, read-only, with a `tool_calls(name=...)` helper |
 | `session.events` | The session's event emitter — fire-and-forget, lands in `events.jsonl` |
@@ -572,6 +573,44 @@ The session root is a scope. A tool that runs its own agent opens a *child scope
 
 You only touch scopes when writing a tool that embeds an agent; everything else records itself.
 
+### Files and shell
+
+The file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) work on the session's **files**, and `run_shell` and the job tools on its **shell**. The tools are built with nothing. The agent says what each session gets, with a function from the session's id:
+
+```python
+from pathlib import Path
+
+from minimal_agent import Agent, LocalFiles, LocalShell
+from minimal_agent.tools.builtin import Glob, Grep, ReadFile, RunShell, WriteFile
+
+repo = Path("/Users/me/my-repo")
+coder = Agent(
+    llm=llm,
+    tools=[ReadFile(), WriteFile(), Grep(), Glob(), RunShell()],
+    files=lambda session_id: LocalFiles(repo),
+    shell=lambda session_id: LocalShell(repo),
+)
+
+notes = Path("/data/notes")
+research_bot = Agent(
+    llm=llm,
+    tools=[ReadFile(), WriteFile(), Grep()],
+    files=lambda session_id: LocalFiles(notes / session_id),
+)
+
+support_bot = Agent(llm=llm, tools=[])
+```
+
+- The coding agent: every session works on your repo, and each gets a shell of its own that starts there, so a `cd` in one session is never seen in another.
+- The research bot: each session gets its own folder, and no shell.
+- The support bot: no files and no shell. A file or shell tool given to it fails with "This session has no files" or "...no shell".
+
+For files per user, look up who owns the session id and return that user's folder. What your function returns is what the session can see: the SDK doesn't know your users, so giving each session the right folder (or, with a sandbox, the right volume) is up to your app. The agent calls each function once per session in a process, the first time the session runs, so a shell keeps its state between runs. Deleting the session (`client.delete()`) closes its shell and stops its jobs.
+
+The model sees paths relative to the root of the files, such as `notes/todo.md`. An absolute path inside the root works too; one outside it is refused. `edit_file` and `write_file` refuse a file the session hasn't read, or that changed since it read it.
+
+`Files` and `Shell` are interfaces (`minimal_agent.files`, `minimal_agent.shell`), so files can live anywhere: write a class with the same methods as `LocalFiles` (`info`, `read`, `write`, `delete`, `glob`, `search`) over S3 or a database. A shell needs a machine, such as a sandbox per session.
+
 ### Tools
 
 Tools are how the agent interacts with the world. Each tool is a class that inherits from `BaseTool` and defines an input schema (Pydantic model) and an `invoke()` method. The framework handles argument parsing, validation, permission checks, and error handling — your tool just does its job.
@@ -582,8 +621,9 @@ Tools are how the agent interacts with the world. Each tool is a class that inhe
 |---|---|
 | `ReadFile` | Read files with optional offset/limit |
 | `WriteFile` | Create or overwrite files |
+| `EditFile` | Replace one exact piece of a file |
 | `RunShell` | Execute shell commands with timeout and permission checks |
-| `Grep` | Search file contents using ripgrep |
+| `Grep` | Search file contents (ripgrep, with `LocalFiles`) |
 | `Glob` | Find files by name pattern |
 | `Sleep`, `CancelSleep` | Pause a hosted session until a set time, then carry on (see [Letting the agent sleep](#letting-the-agent-sleep)) |
 | `AskUser` | Ask the user a question and wait for the answer (see [Letting the agent ask you](#letting-the-agent-ask-you)) |
@@ -622,7 +662,7 @@ Entries with `command` run as stdio subprocesses; entries with `url` connect ove
 from minimal_agent.settings_store import FileSettings, MemorySettings
 from minimal_agent.tools.mcp import MCPServers
 
-agent = Agent(llm=llm, tools=my_tools, workspace_root=workspace)
+agent = Agent(llm=llm, tools=my_tools)
 
 # FileSettings(".minimal_agent") reads and saves .minimal_agent/mcp.json;
 # MemorySettings() keeps servers only while this runs.
@@ -638,34 +678,31 @@ Remote tool names are prefixed `mcp__<server>__<tool>` so nothing collides. The 
 
 ### Spawning sub-agents
 
-The built-in `spawn_agents` tool lets the orchestrator LLM fan work out to concurrent sub-agents. Each sub-agent is a fully separate `Agent` with its own isolated `Context` — it doesn't share history with the orchestrator or with other sub-agents. It runs to completion inside the tool call and returns its final text as the tool result. Sub-agents cannot spawn further sub-agents (the tool excludes itself from any sub-agent's tool set, so there's no recursion).
+The built-in `spawn_agents` tool lets the orchestrator LLM fan work out to concurrent sub-agents. Each sub-agent is a fully separate `Agent` with its own isolated `Context` — it doesn't share history with the orchestrator or with other sub-agents. It runs to completion inside the tool call and returns its final text as the tool result. It works on the session's files and shell. Sub-agents cannot spawn further sub-agents (the tool excludes itself from any sub-agent's tool set, so there's no recursion).
 
 Wire it up like any other tool, but it needs the orchestrator's `LLM` and a name→tool map so it knows what it's allowed to hand out:
 
 ```python
-from minimal_agent import LLM, Agent
+from pathlib import Path
+
+from minimal_agent import LLM, Agent, LocalFiles
 from minimal_agent.tools.builtin import Glob, Grep, ReadFile, SpawnAgents
 
 llm = LLM(model="gpt-4o", backend="openai")
 workspace = Path.cwd()
 
-builtin_tools = [
-    ReadFile(workspace_root=workspace, read_timestamps={}),
-    Grep(workspace_root=workspace),
-    Glob(workspace_root=workspace),
-]
+builtin_tools = [ReadFile(), Grep(), Glob()]
 tools_by_name = {t.name: t for t in builtin_tools}
 
 spawn_agents = SpawnAgents(
     llm=llm,                        # sub-agents reuse the orchestrator's LLM
     available_tools=tools_by_name,   # pool sub-agents can be given tools from
-    workspace_root=workspace,
 )
 
 agent = Agent(
     llm=llm,
     tools=[*builtin_tools, spawn_agents],
-    workspace_root=workspace,
+    files=lambda session_id: LocalFiles(workspace),
 )
 ```
 
@@ -812,7 +849,7 @@ Skills are reusable prompt templates stored as markdown files on disk. Instead o
 
 The model sees a lightweight list of available skills (just names + descriptions) in its system prompt. When one is relevant, it calls the built-in `skill` tool to load the full instructions. This is the same two-phase pattern Anthropic's own agents use — cheap metadata always, expensive prompt only when needed. See the official [Agent Skills Specification](https://agentskills.io/specification) for the file format.
 
-Skills are auto-discovered when you pass `workspace_root` to the `Agent`. Drop a skill at `.minimal_agent/skills/<name>/SKILL.md` in your project (or `~/.minimal_agent/skills/` for user-level skills), and it shows up in the agent's skill list. Project-level skills shadow user-level skills with the same name.
+Skills are discovered when you pass `skills_from` to the `Agent`: a folder, such as your project. Drop a skill at `.minimal_agent/skills/<name>/SKILL.md` there or in a folder above it (or `~/.minimal_agent/skills/` for user-level skills), and it shows up in the agent's skill list. Project-level skills shadow user-level skills with the same name.
 
 ## Building a Custom Agent
 
@@ -846,7 +883,7 @@ Point the agent at your prompt file. Since this isn't a general coding agent, we
 ```python
 from pathlib import Path
 
-from minimal_agent import LLM, Agent
+from minimal_agent import LLM, Agent, LocalFiles, LocalShell
 from minimal_agent.context_sources import GitStatusSource
 from minimal_agent.tools.builtin import Glob, Grep, ReadFile
 
@@ -856,16 +893,15 @@ workspace = Path.cwd()
 
 agent = Agent(
     llm=llm,
-    tools=[
-        ReadFile(workspace_root=workspace, read_timestamps={}),
-        Grep(workspace_root=workspace),
-        Glob(workspace_root=workspace),
-    ],
+    tools=[ReadFile(), Grep(), Glob()],
     prompt=Path("review_agent.md"),
     context_sources=[GitStatusSource()],  # git status but no directory tree
-    workspace_root=workspace,
+    files=lambda session_id: LocalFiles(workspace),
+    shell=lambda session_id: LocalShell(workspace),
 )
 ```
+
+`GitStatusSource` runs git in the session's shell. Without `RunShell`, the model itself can't run commands.
 
 When you pass a custom `prompt`, context sources default to empty — you opt in to exactly what's relevant. The default agent (no `prompt` arg) auto-includes `GitStatusSource` and `DirectoryTreeSource`. `GitStatusSource` is RUN-placed, so the model sees the working tree as of the current turn rather than a snapshot frozen at session start.
 
@@ -908,7 +944,7 @@ The `input_schema` docstring becomes the tool description the LLM sees. Field de
 
 ### 4. Write a custom context source
 
-Context sources gather dynamic information about the environment. Any object with a `name` property and an async `gather()` method works — no base class needed. `gather()` receives the [session view](#session-view): most sources only need `session.workspace_root`, but the transcript and the per-session `session.state_dir` are right there when a source needs to read what a tool has written.
+Context sources gather dynamic information about the environment. Any object with a `name` property and an async `gather()` method works — no base class needed. `gather()` receives the [session view](#session-view): most sources only need `session.files` or `session.shell`, but the transcript and the per-session `session.state_dir` are right there when a source needs to read what a tool has written.
 
 ```python
 from minimal_agent import SessionView
@@ -922,12 +958,9 @@ class PackageJsonSource:
         return "packageJson"
 
     async def gather(self, session: SessionView) -> str | None:
-        if session.workspace_root is None:
+        if session.files is None or await session.files.info("package.json") is None:
             return None
-        pkg = session.workspace_root / "package.json"
-        if not pkg.exists():
-            return None
-        return pkg.read_text()
+        return (await session.files.read("package.json")).decode()
 ```
 
 Pass it to the agent:
@@ -937,7 +970,8 @@ agent = Agent(
     llm=llm,
     tools=[...],
     context_sources=[PackageJsonSource(), GitStatusSource()],
-    workspace_root=workspace,
+    files=lambda session_id: LocalFiles(workspace),
+    shell=lambda session_id: LocalShell(workspace),
 )
 ```
 
@@ -990,24 +1024,24 @@ Optional fields (`license`, `compatibility`, `metadata`, `allowed-tools`) are de
 
 Skills are discovered from two roots, in priority order:
 
-1. **Project-local:** `.minimal_agent/skills/<name>/SKILL.md` in the workspace root or any ancestor directory. A skill defined at the repo root is found from any subdirectory.
+1. **Project-local:** `.minimal_agent/skills/<name>/SKILL.md` in the `skills_from` folder or any folder above it. A skill defined at the repo root is found from any subdirectory.
 2. **User-level:** `~/.minimal_agent/skills/<name>/SKILL.md`. Available across every project.
 
 Project-level skills shadow user-level skills with the same name (case-insensitive). Shadowed skills are still tracked so you can see what's being overridden.
 
 #### Enabling skills
 
-Skills are enabled automatically when you pass `workspace_root` to the `Agent`:
+Skills are enabled when you pass `skills_from` to the `Agent`, the folder to look in:
 
 ```python
 agent = Agent(
     llm=llm,
     tools=[...],
-    workspace_root=Path.cwd(),
+    skills_from=Path.cwd(),
 )
 ```
 
-The agent scans for skills once at construction, registers the built-in `skill` tool, and injects the skill list into the system prompt as a `<context name="availableSkills">` block. Pass `enable_skills=False` to opt out.
+The agent scans for skills once at construction, registers the built-in `skill` tool, and injects the skill list into the system prompt as a `<context name="availableSkills">` block. Without `skills_from`, the agent has no skills.
 
 #### How the model uses a skill
 
@@ -1037,8 +1071,7 @@ class WindowedContext(Context):
         return msgs[:1] + msgs[-40:]
 
 
-agent = Agent(llm=llm, tools=[...], workspace_root=workspace,
-              context_cls=WindowedContext)
+agent = Agent(llm=llm, tools=[...], context_cls=WindowedContext)
 ```
 
 That's the whole seam. The class is part of the agent's **identity**, like its prompt and tools, so it reaches every context the agent mints — sessions it creates, sessions it resumes, and sub-agents it spawns (each sub-agent uses *its own* agent's class, not its parent's).
