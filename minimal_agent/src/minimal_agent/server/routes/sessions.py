@@ -29,7 +29,6 @@ async def _agent_name(manager: SessionManager, session_id: str) -> str | None:
 def _session_response(session: SessionMeta, agent: str | None) -> SessionResponse:
     return SessionResponse(
         session_id=session.session_id,
-        workspace_root=session.workspace_root,
         agent=agent,
         model=session.model,
         backend=session.backend,
@@ -64,7 +63,6 @@ async def create_session_route(
             status_code=422 if req.agent is None else 404, detail=str(e)
         ) from e
     except ValueError as e:
-        # e.g. the agent was constructed without a workspace_root.
         raise HTTPException(status_code=422, detail=str(e)) from e
     return _session_response(
         await manager.read_meta(session_id),

@@ -21,10 +21,9 @@ class SessionMeta:
     # resume. Always a real class name (the default stamps `Context`).
     context_cls: str
     usage: Usage | None = None
-    workspace_root: str | None = None
 
     def to_dict(self) -> dict:
-        d = {
+        return {
             "session_id": self.session_id,
             "model": self.model,
             "backend": self.backend,
@@ -33,9 +32,6 @@ class SessionMeta:
             "context_cls": self.context_cls,
             "usage": self.usage.model_dump() if self.usage else None,
         }
-        if self.workspace_root is not None:
-            d["workspace_root"] = self.workspace_root
-        return d
 
     @classmethod
     def from_dict(cls, data: dict) -> "SessionMeta":
@@ -47,5 +43,4 @@ class SessionMeta:
             updated_at=datetime.fromisoformat(data["updated_at"]),
             context_cls=data["context_cls"],
             usage=Usage(**data["usage"]) if data.get("usage") else None,
-            workspace_root=data.get("workspace_root"),
         )

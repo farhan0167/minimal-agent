@@ -14,6 +14,7 @@ from .storage import (
 )
 from .view import SessionView, Transcript
 from .wakeup import NoWakeup, Wakeup, WakeupFacet, WakeupSlot, WakeupUnavailable
+from .workspace import Workspace
 
 __all__ = [
     "Agent",
@@ -41,4 +42,5 @@ __all__ = [
     "WakeupFacet",
     "WakeupSlot",
     "WakeupUnavailable",
+    "Workspace",
 ]

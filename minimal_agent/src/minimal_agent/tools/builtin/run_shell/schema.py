@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 
 class RunShellInput(BaseModel):
-    """Execute a shell command in the workspace.
+    """Execute a shell command.
 
     The working directory persists between calls. Environment variables
     and virtual environments set in one command are available in the next.

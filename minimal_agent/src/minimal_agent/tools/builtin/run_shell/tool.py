@@ -1,50 +1,38 @@
-"""The `run_shell` tool — executes commands in a persistent shell."""
+"""The `run_shell` tool — runs commands in the session's shell."""
 
 from pathlib import Path
 
+from ....shell import ShellResult
 from ...base import BaseTool
 from ...context import ToolContext
 from ...results import ValidationErr, ValidationResult
 from .._filesystem import truncate_text
-from .helpers import is_command_safe, validate_command
+from .helpers import NO_SHELL, is_command_safe, validate_command
 from .schema import RunShellInput
-from .shell import PersistentShell, ShellResult
 
 DEFAULT_TIMEOUT_MS = 120_000  # 2 minutes
 
 
 class RunShell(BaseTool[RunShellInput, ShellResult]):
-    """Runs commands in a persistent shell, one per session (by
-    ctx.session.id), so a cd or export in one session is never seen in
-    another. A shell that has died is replaced on the session's next call.
-    Shells live until the process exits."""
+    """Runs commands in ctx.session.shell, so a cd or export carries to the
+    session's next command and is never seen by another session."""
 
     name = "run_shell"
     input_schema = RunShellInput
     is_read_only = False
 
-    def __init__(self, workspace_root: Path) -> None:
-        self.workspace_root = workspace_root.resolve()
-        self._shells: dict[str | None, PersistentShell] = {}
-
-    def _get_shell(self, session_id: str | None) -> PersistentShell:
-        shell = self._shells.get(session_id)
-        if shell is None or not shell.is_alive:
-            shell = PersistentShell(cwd=self.workspace_root)
-            self._shells[session_id] = shell
-        return shell
-
     async def validate(self, args: RunShellInput, ctx: ToolContext) -> ValidationResult:
+        if ctx.session.shell is None:
+            return ValidationErr(NO_SHELL)
         if not args.command.strip():
             return ValidationErr("Command cannot be empty.")
-
-        return validate_command(args.command, self.workspace_root)
+        return validate_command(args.command, Path(ctx.session.shell.root))
 
     async def invoke(self, args: RunShellInput, ctx: ToolContext) -> ShellResult:
-        shell = self._get_shell(ctx.session.id)
-        timeout = args.timeout or DEFAULT_TIMEOUT_MS
-
-        result = await shell.execute(args.command, timeout_ms=timeout)
+        timeout_ms = args.timeout or DEFAULT_TIMEOUT_MS
+        result = await ctx.session.shell.run(
+            args.command, timeout_seconds=timeout_ms / 1000
+        )
 
         result.stdout, result.stdout_lines = truncate_text(result.stdout)
         result.stderr, result.stderr_lines = truncate_text(result.stderr)

@@ -270,7 +270,7 @@ async def test_spawn_agents_records_children_under_the_scope(tmp_path):
     llm.backend = "openai"
     llm.generate.return_value = GenerateResponse(text="sub answer", tool_calls=None)
 
-    tool = SpawnAgents(llm=llm, available_tools={}, workspace_root=tmp_path)
+    tool = SpawnAgents(llm=llm, available_tools={})
     root = _root_scope(tmp_path)
     ctx = ToolContext(session=SessionView(scope=root), tool_call_id="call_7")
 

@@ -27,8 +27,11 @@ from typing import TYPE_CHECKING, overload
 
 from ..llm.types import Message, ToolCall
 from .wakeup import NoWakeup, WakeupFacet
+from .workspace import Workspace
 
 if TYPE_CHECKING:
+    from ..files import Files
+    from ..shell import Shell
     from .message_store import MessageStore
     from .scope import Scope
 
@@ -86,12 +89,12 @@ class SessionView:
     Handed to every tool invocation (`ToolContext.session`) and every
     context source (`gather(session)`). Facets, not internals.
 
-    The two directories are the pair worth keeping straight:
+    The pair worth keeping straight:
 
-        workspace_root  where the agent *acts*     — the user's world,
-                                                     shared across sessions
-        state_dir       where the agent *remembers* — this session's world,
-                                                     private to it
+        workspace   where the agent *acts*: its files and shell, which the
+                    app chooses for the session
+        state_dir   where the agent *remembers*: a folder private to this
+                    session
     """
 
     def __init__(
@@ -99,13 +102,13 @@ class SessionView:
         *,
         scope: "Scope",
         session_id: str | None = None,
-        workspace_root: Path | None = None,
+        workspace: Workspace | None = None,
         state_dir: Path | None = None,
         wakeup: WakeupFacet | None = None,
     ) -> None:
         self._scope = scope
         self._session_id = session_id
-        self._workspace_root = workspace_root
+        self._workspace = workspace if workspace is not None else Workspace()
         # None ⇒ unrecorded: state_dir lazily mints a tempdir on first use.
         self._state_dir = state_dir
         self._transcript = Transcript(scope.store)
@@ -117,9 +120,19 @@ class SessionView:
         return self._session_id
 
     @property
-    def workspace_root(self) -> Path | None:
-        """Where the agent acts. None when the context has no workspace."""
-        return self._workspace_root
+    def workspace(self) -> Workspace:
+        """The session's files and shell."""
+        return self._workspace
+
+    @property
+    def files(self) -> "Files | None":
+        """The session's files, or None when its agent has none."""
+        return self._workspace.files
+
+    @property
+    def shell(self) -> "Shell | None":
+        """The session's shell, or None when its agent has none."""
+        return self._workspace.shell
 
     @property
     def transcript(self) -> Transcript:
@@ -184,6 +197,6 @@ class SessionView:
     def __repr__(self) -> str:
         return (
             f"SessionView(session_id={self._session_id!r}, "
-            f"workspace_root={self._workspace_root!r}, "
+            f"workspace={self._workspace!r}, "
             f"transcript={len(self._transcript)} messages)"
         )

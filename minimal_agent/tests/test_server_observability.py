@@ -84,13 +84,11 @@ async def _recorded_session(tmp_path, *, calls=2):
 
 
 def _client(tmp_path) -> TestClient:
-    (tmp_path / "ws").mkdir(exist_ok=True)
     agent = Agent(
         llm=StubLLM(),
         tools=[],
         prompt="You are a test agent.",
         context_sources=[],
-        workspace_root=tmp_path / "ws",
     )
     return TestClient(App(agents=agent, sessions_dir=tmp_path / "sessions"))
 

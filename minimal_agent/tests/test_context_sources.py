@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from minimal_agent.agent import NullScope, SessionView, Wakeup
+from minimal_agent.agent import NullScope, SessionView, Wakeup, Workspace
 from minimal_agent.context_sources import (
     AgentsMdSource,
     DirectoryTreeSource,
@@ -19,6 +19,7 @@ from minimal_agent.context_sources import (
     source_placement,
     source_tag,
 )
+from minimal_agent.files import LocalFiles
 from minimal_agent.skills import SkillMeta, SkillSource
 
 from .conftest import bare_view
@@ -278,9 +279,20 @@ class TestModuleRemoval:
 
 
 class TestWorkspaceSource:
-    async def test_contains_workspace_root(self, tmp_path: Path):
+    async def test_contains_the_shells_working_directory(self, tmp_path: Path):
         result = await WorkspaceSource().gather(bare_view(tmp_path))
-        assert str(tmp_path) in result
+        assert f"Working directory: {tmp_path}" in result
+
+    async def test_files_without_a_shell(self, tmp_path: Path):
+        view = SessionView(
+            scope=NullScope(), workspace=Workspace(files=LocalFiles(tmp_path))
+        )
+        result = await WorkspaceSource().gather(view)
+        assert "Working directory" not in result
+        assert "File paths: relative to the root of your files" in result
+
+    async def test_nothing_without_files_or_shell(self):
+        assert await WorkspaceSource().gather(bare_view()) is None
 
     async def test_contains_platform(self, tmp_path: Path):
         result = await WorkspaceSource().gather(bare_view(tmp_path))
@@ -296,6 +308,7 @@ class TestWorkspaceSource:
 
     async def test_git_dir(self, tmp_path: Path):
         (tmp_path / ".git").mkdir()
+        (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         result = await WorkspaceSource().gather(bare_view(tmp_path))
         assert "Is git repo: yes" in result
 
@@ -311,6 +324,7 @@ class TestWorkspaceSource:
         expected_inner = (
             f"Working directory: {tmp_path}\n"
             f"Platform: {platform.system().lower()}\n"
+            "File paths: relative to the root of your files, such as notes/todo.md\n"
             f"Date: {datetime.date.today().isoformat()}\n"
             f"Is git repo: no"
         )

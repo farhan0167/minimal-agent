@@ -1,12 +1,11 @@
 """Tests for the `spawn_agents` builtin tool."""
 
-from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from minimal_agent.llm.types import GenerateResponse
+from minimal_agent.llm.types import GenerateResponse, ToolCall
 from minimal_agent.tools.base import BaseTool
 from minimal_agent.tools.builtin.spawn_agents import (
     SpawnAgents,
@@ -14,6 +13,8 @@ from minimal_agent.tools.builtin.spawn_agents import (
     SubAgentSpec,
 )
 from minimal_agent.tools.context import ToolContext
+
+from ....conftest import bare_view
 
 # -- Helpers -----------------------------------------------------------------
 
@@ -56,7 +57,6 @@ def _make_tool(
     return SpawnAgents(
         llm=llm,
         available_tools=tools,
-        workspace_root=Path("/tmp/test-workspace"),
     )
 
 
@@ -231,6 +231,36 @@ async def test_tool_scoping_passed_to_sub_agent():
     result = await tool.invoke(args, ToolContext())
 
     assert "used only stub_tool" in result
+
+
+async def test_sub_agents_share_the_sessions_workspace(tmp_path):
+    seen = []
+
+    class _SeesWorkspace(BaseTool[_EmptyInput, str]):
+        name = "sees_workspace"
+        input_schema = _EmptyInput
+
+        async def invoke(self, args: _EmptyInput, ctx: ToolContext) -> str:
+            seen.append(ctx.session.workspace)
+            return "seen"
+
+    llm = AsyncMock()
+    llm.generate = AsyncMock(
+        side_effect=[
+            GenerateResponse(
+                text="",
+                tool_calls=[ToolCall(id="c1", name="sees_workspace", arguments={})],
+            ),
+            GenerateResponse(text="done", tool_calls=None),
+        ]
+    )
+    tool = _make_tool(llm=llm, tools={"sees_workspace": _SeesWorkspace()})
+    ctx = ToolContext(session=bare_view(tmp_path))
+
+    await tool.invoke(SpawnAgentsInput(agents=[SubAgentSpec(task="look")]), ctx)
+
+    assert seen == [ctx.session.workspace]
+    assert seen[0] is ctx.session.workspace
 
 
 # -- Schema validation ------------------------------------------------------

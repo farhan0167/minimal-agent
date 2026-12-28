@@ -19,7 +19,7 @@ class TestReadTextContent:
         f = tmp_path / "hello.txt"
         f.write_text("line1\nline2\nline3\n", encoding="utf-8")
 
-        result = read_text_content(f)
+        result = read_text_content(f.read_text(encoding="utf-8"))
 
         assert result["total_lines"] == 3
         assert result["num_lines"] == 3
@@ -31,7 +31,7 @@ class TestReadTextContent:
         f = tmp_path / "f.txt"
         f.write_text("a\nb\nc\nd\n", encoding="utf-8")
 
-        result = read_text_content(f, offset=2)
+        result = read_text_content(f.read_text(encoding="utf-8"), offset=2)
 
         assert result["total_lines"] == 4
         assert result["num_lines"] == 2
@@ -43,7 +43,7 @@ class TestReadTextContent:
         f = tmp_path / "f.txt"
         f.write_text("a\nb\nc\nd\n", encoding="utf-8")
 
-        result = read_text_content(f, limit=2)
+        result = read_text_content(f.read_text(encoding="utf-8"), limit=2)
 
         assert result["num_lines"] == 2
         assert result["start_line"] == 1
@@ -55,7 +55,7 @@ class TestReadTextContent:
         f = tmp_path / "f.txt"
         f.write_text("a\nb\nc\nd\ne\n", encoding="utf-8")
 
-        result = read_text_content(f, offset=1, limit=2)
+        result = read_text_content(f.read_text(encoding="utf-8"), offset=1, limit=2)
 
         assert result["num_lines"] == 2
         assert result["start_line"] == 2
@@ -66,7 +66,7 @@ class TestReadTextContent:
         f = tmp_path / "empty.txt"
         f.write_text("", encoding="utf-8")
 
-        result = read_text_content(f)
+        result = read_text_content(f.read_text(encoding="utf-8"))
 
         assert result["total_lines"] == 0
         assert result["num_lines"] == 0
@@ -76,7 +76,7 @@ class TestReadTextContent:
         f = tmp_path / "f.txt"
         f.write_text("only\n", encoding="utf-8")
 
-        result = read_text_content(f)
+        result = read_text_content(f.read_text(encoding="utf-8"))
 
         assert result["start_line"] == 1
         assert result["content"].startswith("     1\t")
@@ -87,7 +87,7 @@ class TestImageToDataUri:
         f = tmp_path / "x.png"
         f.write_bytes(b"\x89PNGbytes")
 
-        uri = image_to_data_uri(f, "image/png")
+        uri = image_to_data_uri(f.read_bytes(), "image/png")
 
         assert uri.startswith("data:image/png;base64,")
         b64 = uri.split(",", 1)[1]
@@ -110,4 +110,4 @@ class TestPdfToDataUris:
         monkeypatch.setattr(builtins, "__import__", fake_import)
 
         with pytest.raises(PdfSupportUnavailable):
-            pdf_to_data_uris(f)
+            pdf_to_data_uris(f.read_bytes())

@@ -22,6 +22,7 @@ from minimal_agent.events import (
     RunEndStatus,
     RunStart,
 )
+from minimal_agent.files import LocalFiles
 from minimal_agent.llm.types import (
     GenerateResponse,
     Message,
@@ -31,6 +32,7 @@ from minimal_agent.llm.types import (
     ToolCallDelta,
     Usage,
 )
+from minimal_agent.shell import JobStatus, LocalShell
 from minimal_agent.tools.base import BaseTool
 from minimal_agent.tools.builtin import Sleep
 from minimal_agent.tools.context import ToolContext
@@ -363,27 +365,17 @@ class _CountingSource:
         return f"gathered {self.calls}"
 
 
-def _make_factory_agent(
-    workspace_root=None, model="test-model", base_dir=None, **kwargs
-):
+def _make_factory_agent(model="test-model", base_dir=None, **kwargs):
     llm = _make_llm(return_value=GenerateResponse(text="hi", tool_calls=None))
     llm.model = model
     llm.backend = "openai"
     if base_dir is not None:
         kwargs["session_manager"] = SessionManager(base_dir=base_dir)
-    return Agent(
-        llm=llm,
-        tools=[],
-        prompt="you are a test agent",
-        workspace_root=workspace_root,
-        **kwargs,
-    )
+    return Agent(llm=llm, tools=[], prompt="you are a test agent", **kwargs)
 
 
 async def test_create_session_bakes_prompt_and_settings(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    agent = _make_factory_agent(workspace_root=ws, base_dir=tmp_path / "sessions")
+    agent = _make_factory_agent(base_dir=tmp_path / "sessions")
 
     session = await agent.create_session()
 
@@ -392,35 +384,75 @@ async def test_create_session_bakes_prompt_and_settings(tmp_path):
     assert "you are a test agent" in msgs[0].content
     assert session.model == "test-model"
     assert session.backend == "openai"
-    assert session.workspace_root == str(ws)
 
 
-async def test_create_session_explicit_root_overrides(tmp_path):
-    constructor_ws = tmp_path / "a"
-    other_ws = tmp_path / "b"
-    constructor_ws.mkdir()
-    other_ws.mkdir()
+async def test_a_session_gets_its_files_and_shell_from_the_agents_functions(
+    tmp_path,
+):
     agent = _make_factory_agent(
-        workspace_root=constructor_ws, base_dir=tmp_path / "sessions"
+        base_dir=tmp_path / "sessions",
+        files=lambda session_id: LocalFiles(tmp_path / session_id),
+        shell=lambda session_id: LocalShell(tmp_path / session_id),
     )
 
-    session = await agent.create_session(other_ws)
-    assert session.workspace_root == str(other_ws)
+    session = await agent.create_session()
+
+    view = session.context.session
+    assert view.files.root == (tmp_path / session.session_id).resolve()
+    assert view.shell.root == str((tmp_path / session.session_id).resolve())
 
 
-async def test_create_session_without_any_root_raises(tmp_path):
-    agent = _make_factory_agent(workspace_root=None, base_dir=tmp_path / "sessions")
+async def test_each_function_is_called_once_per_session(tmp_path):
+    calls = []
 
-    with pytest.raises(ValueError, match="workspace_root"):
-        await agent.create_session()
+    def files(session_id):
+        calls.append(session_id)
+        return LocalFiles(tmp_path)
+
+    agent = _make_factory_agent(
+        base_dir=tmp_path / "sessions",
+        files=files,
+        shell=lambda session_id: LocalShell(tmp_path),
+    )
+    first = await agent.create_session()
+    second = await agent.create_session()
+    loaded = await agent.load_session(first.session_id)
+
+    assert calls == [first.session_id, second.session_id]
+    assert loaded.context.session.workspace is first.context.session.workspace
+    assert first.context.session.shell is not second.context.session.shell
+
+
+async def test_a_session_has_no_files_or_shell_without_the_functions(tmp_path):
+    agent = _make_factory_agent(base_dir=tmp_path / "sessions")
+
+    session = await agent.create_session()
+
+    assert session.context.session.files is None
+    assert session.context.session.shell is None
+
+
+async def test_close_workspace_closes_the_shell_and_forgets_the_workspace(
+    tmp_path,
+):
+    agent = _make_factory_agent(
+        base_dir=tmp_path / "sessions",
+        shell=lambda session_id: LocalShell(tmp_path),
+    )
+    session = await agent.create_session()
+    shell = session.context.session.shell
+    await shell.start("sleep 30")
+
+    await agent.close_workspace(session.session_id)
+
+    assert (await shell.job("job-1", lines=0)).status == JobStatus.STOPPED
+    assert agent.workspace(session.session_id) is not session.context.session.workspace
 
 
 async def test_load_session_reattaches_system_prompt(tmp_path):
     """Regression: resumed sessions must never run promptless."""
-    ws = tmp_path / "ws"
-    ws.mkdir()
     base = tmp_path / "sessions"
-    agent = _make_factory_agent(workspace_root=ws, base_dir=base)
+    agent = _make_factory_agent(base_dir=base)
     created = await agent.create_session()
 
     loaded = await agent.load_session(created.session_id)
@@ -432,13 +464,9 @@ async def test_load_session_reattaches_system_prompt(tmp_path):
 
 async def test_load_session_rebuilds_prompt_fresh(tmp_path):
     """load_session rebuilds the prompt (rebuild, don't restore)."""
-    ws = tmp_path / "ws"
-    ws.mkdir()
     base = tmp_path / "sessions"
     source = _CountingSource()
-    agent = _make_factory_agent(
-        workspace_root=ws, context_sources=[source], base_dir=base
-    )
+    agent = _make_factory_agent(context_sources=[source], base_dir=base)
 
     created = await agent.create_session()
     await created.context.ensure_session_gathered()
@@ -450,74 +478,13 @@ async def test_load_session_rebuilds_prompt_fresh(tmp_path):
 
 
 async def test_load_session_keeps_the_sessions_model(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
     base = tmp_path / "sessions"
-    created = await _make_factory_agent(
-        workspace_root=ws, base_dir=base
-    ).create_session()
+    created = await _make_factory_agent(base_dir=base).create_session()
 
-    other = _make_factory_agent(workspace_root=ws, model="other-model", base_dir=base)
+    other = _make_factory_agent(model="other-model", base_dir=base)
     loaded = await other.load_session(created.session_id)
 
     assert loaded.model == created.model
-
-
-async def test_load_session_rejects_different_workspace(tmp_path):
-    ws = tmp_path / "ws"
-    other_ws = tmp_path / "other"
-    ws.mkdir()
-    other_ws.mkdir()
-    base = tmp_path / "sessions"
-    created = await _make_factory_agent(
-        workspace_root=ws, base_dir=base
-    ).create_session()
-
-    other = _make_factory_agent(workspace_root=other_ws, base_dir=base)
-    with pytest.raises(SessionConfigMismatchError, match="workspace"):
-        await other.load_session(created.session_id)
-
-
-async def test_load_session_equal_roots_after_resolve_ok(tmp_path):
-    """Different spellings of the same directory are not a mismatch."""
-    ws = tmp_path / "ws"
-    (ws / "sub").mkdir(parents=True)
-    base = tmp_path / "sessions"
-    created = await _make_factory_agent(
-        workspace_root=ws, base_dir=base
-    ).create_session()
-
-    same_ws_spelled_differently = ws / "sub" / ".."
-    agent = _make_factory_agent(
-        workspace_root=same_ws_spelled_differently, base_dir=base
-    )
-    loaded = await agent.load_session(created.session_id)
-    assert loaded.session_id == created.session_id
-
-
-async def test_load_session_legacy_meta_falls_back_to_agent_root(tmp_path):
-    """Sessions persisted before workspace_root use the agent's root."""
-    base = tmp_path / "sessions"
-    legacy = await SessionManager(base_dir=base).create_session(
-        model="test-model", backend="openai"
-    )  # no workspace_root persisted
-
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    agent = _make_factory_agent(workspace_root=ws, base_dir=base)
-    loaded = await agent.load_session(legacy.session_id)
-    assert loaded.context.get_messages()[0].role == Role.SYSTEM
-
-
-async def test_load_session_no_root_anywhere_raises(tmp_path):
-    base = tmp_path / "sessions"
-    legacy = await SessionManager(base_dir=base).create_session(
-        model="test-model", backend="openai"
-    )
-
-    agent = _make_factory_agent(workspace_root=None, base_dir=base)
-    with pytest.raises(ValueError, match="workspace_root"):
-        await agent.load_session(legacy.session_id)
 
 
 # ---- live sources through the loop (Placement.RUN / Placement.CALL) --------
@@ -546,8 +513,6 @@ def _user_texts(msgs: list[Message]) -> list[str]:
 
 
 async def _session_with_source(tmp_path, source, llm_responses):
-    ws = tmp_path / "ws"
-    ws.mkdir(exist_ok=True)
     llm = _make_llm(side_effect=llm_responses)
     llm.model = "test-model"
     llm.backend = "openai"
@@ -556,7 +521,6 @@ async def _session_with_source(tmp_path, source, llm_responses):
         tools=[_make_tool("test_tool")],
         prompt="you are a test agent",
         context_sources=[source],
-        workspace_root=ws,
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
     session = await agent.create_session()
@@ -650,8 +614,6 @@ async def test_call_source_gathered_every_llm_call(tmp_path):
 
 async def test_streaming_run_assembles_like_nonstreaming(tmp_path):
     source = _CountingLiveSource("probe", Placement.RUN)
-    ws = tmp_path / "ws"
-    ws.mkdir()
 
     captured: list[list[Message]] = []
 
@@ -671,7 +633,6 @@ async def test_streaming_run_assembles_like_nonstreaming(tmp_path):
         tools=[],
         prompt="you are a test agent",
         context_sources=[source],
-        workspace_root=ws,
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
     session = await agent.create_session()
@@ -689,12 +650,8 @@ async def test_streaming_run_assembles_like_nonstreaming(tmp_path):
 async def test_factories_partition_session_and_live_sources(tmp_path):
     run_src = _CountingLiveSource("liveProbe", Placement.RUN)
     session_src = _CountingSource()  # bare → SESSION
-    ws = tmp_path / "ws"
-    ws.mkdir()
     base = tmp_path / "sessions"
-    agent = _make_factory_agent(
-        workspace_root=ws, context_sources=[session_src, run_src], base_dir=base
-    )
+    agent = _make_factory_agent(context_sources=[session_src, run_src], base_dir=base)
 
     created = await agent.create_session()
     await created.context.ensure_session_gathered()
@@ -769,7 +726,8 @@ async def test_default_agent_injects_git_status_into_user_message(tmp_path):
     agent = Agent(
         llm=llm,
         tools=[],
-        workspace_root=ws,
+        files=lambda session_id: LocalFiles(ws),
+        shell=lambda session_id: LocalShell(ws),
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
     session = await agent.create_session()
@@ -988,7 +946,6 @@ async def test_run_start_carries_fully_rendered_prompt():
     """run.start must record the prompt the run's calls will see: the
     SESSION gather happens before the event is emitted (run 1), and the
     cached snapshot keeps later runs identical."""
-    from pathlib import Path
 
     llm = _traced_llm(
         [
@@ -1000,7 +957,6 @@ async def test_run_start_carries_fully_rendered_prompt():
     context, rec = _recorded_context(
         behavior_prompt="sys",
         context_sources=[_CountingSource()],
-        workspace_root=Path("ws"),
     )
 
     context.add(Message(role=Role.USER, content="go"))
@@ -1066,10 +1022,8 @@ def test_context_cls_is_identity():
 
 
 async def test_create_session_builds_the_agents_context_class(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
     agent = _make_factory_agent(
-        workspace_root=ws, base_dir=tmp_path / "sessions", context_cls=_LastTwoContext
+        base_dir=tmp_path / "sessions", context_cls=_LastTwoContext
     )
 
     session = await agent.create_session()
@@ -1078,12 +1032,8 @@ async def test_create_session_builds_the_agents_context_class(tmp_path):
 
 
 async def test_load_session_rebuilds_the_same_context_class(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
     base = tmp_path / "sessions"
-    agent = _make_factory_agent(
-        workspace_root=ws, base_dir=base, context_cls=_LastTwoContext
-    )
+    agent = _make_factory_agent(base_dir=base, context_cls=_LastTwoContext)
     created = await agent.create_session()
 
     loaded = await agent.load_session(created.session_id)
@@ -1094,14 +1044,12 @@ async def test_load_session_rebuilds_the_same_context_class(tmp_path):
 async def test_load_session_rejects_swapped_context_class(tmp_path):
     """A windowed session resumed under the plain Context would silently ship
     the whole transcript — the exact drift the check exists to catch."""
-    ws = tmp_path / "ws"
-    ws.mkdir()
     base = tmp_path / "sessions"
     created = await _make_factory_agent(
-        workspace_root=ws, base_dir=base, context_cls=_LastTwoContext
+        base_dir=base, context_cls=_LastTwoContext
     ).create_session()
 
-    plain = _make_factory_agent(workspace_root=ws, base_dir=base)
+    plain = _make_factory_agent(base_dir=base)
     with pytest.raises(SessionConfigMismatchError) as exc:
         await plain.load_session(created.session_id)
 
@@ -1113,16 +1061,10 @@ async def test_load_session_rejects_swapped_context_class(tmp_path):
 
 async def test_load_session_rejects_context_class_added_to_default_session(tmp_path):
     """The reverse drift: full → windowed silently truncates live history."""
-    ws = tmp_path / "ws"
-    ws.mkdir()
     base = tmp_path / "sessions"
-    created = await _make_factory_agent(
-        workspace_root=ws, base_dir=base
-    ).create_session()
+    created = await _make_factory_agent(base_dir=base).create_session()
 
-    windowed = _make_factory_agent(
-        workspace_root=ws, base_dir=base, context_cls=_LastTwoContext
-    )
+    windowed = _make_factory_agent(base_dir=base, context_cls=_LastTwoContext)
     with pytest.raises(SessionConfigMismatchError, match="context_cls"):
         await windowed.load_session(created.session_id)
 

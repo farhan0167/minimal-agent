@@ -3,11 +3,12 @@ import json
 
 import pytest
 
-from minimal_agent.agent import SessionNotFoundError
+from minimal_agent.agent import SessionNotFoundError, Workspace
 from minimal_agent.agent.context import Context, _merge_into_user
 from minimal_agent.agent.session import SessionConfigMismatchError, SessionManager
 from minimal_agent.context_sources import GitStatusSource
 from minimal_agent.events import CallResponse, RunEnd, RunEndStatus, RunStart
+from minimal_agent.files import LocalFiles
 from minimal_agent.llm.types import Message, Role, ToolCall, Usage
 
 _MODEL = "gpt-4o-mini"
@@ -182,7 +183,7 @@ async def test_list_sessions_sorted_by_updated_at(tmp_path):
 
 
 async def test_read_meta_returns_metadata(tmp_path):
-    session = await _create(tmp_path, workspace_root="/some/workspace")
+    session = await _create(tmp_path)
     sid = session.session_id
 
     meta = await SessionManager(base_dir=tmp_path).read_meta(sid)
@@ -190,7 +191,6 @@ async def test_read_meta_returns_metadata(tmp_path):
     assert meta.session_id == sid
     assert meta.model == _MODEL
     assert meta.backend == _BACKEND
-    assert meta.workspace_root == "/some/workspace"
 
 
 async def test_read_meta_does_not_touch_messages(tmp_path):
@@ -208,12 +208,8 @@ async def test_read_meta_missing_session_raises(tmp_path):
         await SessionManager(base_dir=tmp_path).read_meta("no-such-session")
 
 
-async def test_workspace_root_property(tmp_path):
-    session = await _create(tmp_path, workspace_root="/some/workspace")
-    assert session.workspace_root == "/some/workspace"
-
-    bare = await _create(tmp_path)
-    assert bare.workspace_root is None
+def _files_in(folder):
+    return lambda session_id: Workspace(files=LocalFiles(folder))
 
 
 class _RunSource:
@@ -223,46 +219,42 @@ class _RunSource:
     placement = "run"
 
     async def gather(self, env) -> str:
-        return f"root={env.workspace_root}"
+        return f"root={env.files.root if env.files else None}"
 
 
 async def test_create_forwards_live_sources_to_context(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
     session = await _create(
-        tmp_path,
-        workspace_root=str(ws),
-        context_sources=[_RunSource()],
+        tmp_path, workspace=_files_in(tmp_path), context_sources=[_RunSource()]
     )
     session.context.add(Message(role=Role.USER, content="hi"))
 
     msgs = await session.context.assemble()
 
     assert '<context name="liveProbe">' in msgs[-1].content
-    assert f"root={ws}" in msgs[-1].content
+    assert f"root={tmp_path}" in msgs[-1].content
 
 
-async def test_load_reattaches_live_sources_with_persisted_root(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    session = await _create(tmp_path, workspace_root=str(ws))
+async def test_load_reattaches_live_sources_with_the_workspace(tmp_path):
+    session = await _create(tmp_path)
     session.context.add(Message(role=Role.USER, content="hi"))
     sid = session.session_id
 
-    loaded = await _load(sid, tmp_path, context_sources=[_RunSource()])
+    loaded = await _load(
+        sid, tmp_path, workspace=_files_in(tmp_path), context_sources=[_RunSource()]
+    )
     msgs = await loaded.context.assemble()
 
     # load() appends an interrupted-response marker after the unanswered
     # user message, so the anchor is the last *user* message, not the tail.
     merged = next(m for m in reversed(msgs) if m.role is Role.USER)
-    assert f"root={ws}" in merged.content
+    assert f"root={tmp_path}" in merged.content
 
 
-async def test_load_without_persisted_root_degrades_silently(tmp_path):
-    """A legacy session (no persisted workspace_root) still gathers — the env
-    always exists — but hands sources workspace_root=None, and every built-in
-    bows out with None rather than injecting a block about nowhere."""
-    session = await _create(tmp_path)  # legacy: no workspace_root
+async def test_load_without_a_workspace_degrades_silently(tmp_path):
+    """A session with no files and no shell still gathers, and every
+    built-in bows out with None rather than injecting a block about
+    nowhere."""
+    session = await _create(tmp_path)
     session.context.add(Message(role=Role.USER, content="hi"))
     sid = session.session_id
 
@@ -417,12 +409,10 @@ def _reconstruct_from_disk(session_dir, call_id: str) -> list[Message]:
 
 
 async def test_audit_record_reconstructs_byte_exactly_from_disk(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
     session = await _create(
         tmp_path,
         behavior_prompt="sys",
-        workspace_root=str(ws),
+        workspace=_files_in(tmp_path),
         context_sources=[_RunSource()],
     )
     _open_run(session)

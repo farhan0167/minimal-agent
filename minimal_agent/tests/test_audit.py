@@ -37,7 +37,7 @@ class _RunSource:
     name = "probe"
     placement = Placement.RUN
 
-    async def gather(self, workspace_root) -> str:
+    async def gather(self, session) -> str:
         return "fresh data"
 
 
@@ -68,10 +68,8 @@ async def _session_with_one_call(tmp_path, **create_overrides):
 
 
 async def test_reconstruct_call_matches_assembled_output(tmp_path):
-    ws = tmp_path / "ws"
-    ws.mkdir()
     session, assembled = await _session_with_one_call(
-        tmp_path, workspace_root=str(ws), context_sources=[_RunSource()]
+        tmp_path, context_sources=[_RunSource()]
     )
 
     (record,) = await read_call_records(session.scope.recording)
@@ -157,8 +155,6 @@ class _EchoTool(BaseTool[_EmptyInput, str]):
 
 async def _run_two_call_session(tmp_path):
     """A real Agent.run against a persisted session: tool round + answer."""
-    ws = tmp_path / "ws"
-    ws.mkdir()
     llm = AsyncMock()
     llm.model = "test-model"
     llm.backend = "openai"
@@ -176,8 +172,6 @@ async def _run_two_call_session(tmp_path):
         llm=llm,
         tools=[_EchoTool()],
         prompt="you are a test agent",
-        workspace_root=ws,
-        enable_skills=False,
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
     session = await agent.create_session()

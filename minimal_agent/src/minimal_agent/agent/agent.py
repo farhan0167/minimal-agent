@@ -22,8 +22,10 @@ from ..context_sources import (
     WorkspaceSource,
 )
 from ..events import CallResponse, RunEnd, RunEndStatus, RunStart
+from ..files import Files
 from ..llm import LLM, Message, Role, StreamAccumulator, StreamChunk
 from ..llm.types import ContentPart, LLMTool, ReasoningConfig, ReasoningEffort, Usage
+from ..shell import Shell
 from ..skills import discover_skills
 from ..tools import ToolContext, dispatch
 from ..tools.base import BaseTool
@@ -32,13 +34,9 @@ from ..tools.builtin.sleep import Sleep
 from ..tools.context import AskCallback, PermissionCallback
 from .context import Context
 from .queue import MessageQueue
-from .session import (
-    Session,
-    SessionConfigMismatchError,
-    SessionManager,
-    SessionMeta,
-)
+from .session import Session, SessionManager
 from .wakeup import WakeupFacet
+from .workspace import Workspace
 
 OnUsageCallback = Callable[[Usage], None]
 
@@ -106,10 +104,20 @@ class Agent:
         context_sources: list[ContextSource] | None = None,
         context_cls: type[Context] = Context,
         max_turns: int = 10,
-        workspace_root: Path | None = None,
-        enable_skills: bool = True,
+        files: Callable[[str], Files] | None = None,
+        shell: Callable[[str], Shell] | None = None,
+        skills_from: Path | None = None,
         session_manager: SessionManager | None = None,
     ) -> None:
+        """files and shell are functions from a session's id to its Files
+        and its Shell, so the app chooses them per session; leave one out
+        and sessions have none. The file tools need files; run_shell and
+        the job tools need a shell. See Agent.workspace().
+
+        skills_from is a folder to find skills from: .minimal_agent/skills/
+        there and in each folder above it, then ~/.minimal_agent/skills/.
+        Without it the agent has no skills.
+        """
         # Reasoning is agent-level config: attach the provider contract to the
         # LLM so every generate/stream carries it. Passing reasoning_config=...
         # here is equivalent to constructing LLM(..., reasoning_config=...)
@@ -129,8 +137,10 @@ class Agent:
         self._mcp_tools: list[BaseTool] = []
         self._max_turns = max_turns
         self._behavior_prompt = load_prompt(prompt)
-        self._workspace_root = workspace_root
         self._context_cls = context_cls
+        self._files = files
+        self._shell = shell
+        self._workspaces: dict[str, Workspace] = {}
 
         # Default prompt → default context sources.
         # Custom prompt → blank slate (user opts in).
@@ -149,8 +159,8 @@ class Agent:
 
         # Skill discovery: scan the filesystem once at construction, register
         # the SkillTool and inject the metadata list into the system prompt.
-        if enable_skills and workspace_root is not None:
-            skills = discover_skills(workspace_root)
+        if skills_from is not None:
+            skills = discover_skills(skills_from)
             active = [s for s in skills if s.shadowed_by is None]
             if active:
                 skill_tool = SkillTool(skills)
@@ -222,14 +232,28 @@ class Agent:
         self._toolset = _toolset(self.tools)
         return [t.name for t in tools if t.name in self._own_tools]
 
-    @property
-    def workspace_root(self) -> Path | None:
-        """The workspace this agent was constructed for, if any."""
-        return self._workspace_root
+    def workspace(self, session_id: str) -> Workspace:
+        """The session's files and shell, from the functions the agent was
+        built with. Each function is called once per session in this
+        process, so a shell keeps its state between runs."""
+        workspace = self._workspaces.get(session_id)
+        if workspace is None:
+            workspace = Workspace(
+                files=self._files(session_id) if self._files else None,
+                shell=self._shell(session_id) if self._shell else None,
+            )
+            self._workspaces[session_id] = workspace
+        return workspace
+
+    async def close_workspace(self, session_id: str) -> None:
+        """Close the session's shell, which stops its jobs, and forget its
+        workspace. SessionClient.delete() calls this."""
+        workspace = self._workspaces.pop(session_id, None)
+        if workspace is not None and workspace.shell is not None:
+            await workspace.shell.close()
 
     async def create_session(
         self,
-        workspace_root: Path | None = None,
         *,
         backend: str | None = None,
         model: str | None = None,
@@ -240,27 +264,20 @@ class Agent:
         persistence wiring comes from the attached SessionManager — callers
         state each exactly once. Passes identity, not a rendered prompt:
         SESSION sources gather at the context's first assemble(), inside
-        the session. workspace_root defaults to the root the Agent was
-        constructed with; passing neither there nor here raises ValueError.
+        the session.
 
         backend and model, given together, are the model the session starts
         on (see Session.set_model); by default the agent's own LLM.
         """
-        root = workspace_root or self._workspace_root
-        if root is None:
-            raise ValueError(
-                "workspace_root required — pass it to create_session() "
-                "or to the Agent constructor"
-            )
         if (backend is None) != (model is None):
             raise ValueError("backend and model go together")
         return await self._session_manager.create_session(
             model=model or self._llm.model,
             backend=backend or self._llm.backend,
             behavior_prompt=self._behavior_prompt,
-            workspace_root=str(root),
             context_sources=self._context_sources,
             context_cls=self._context_cls,
+            workspace=self.workspace,
         )
 
     async def load_session(
@@ -269,51 +286,22 @@ class Agent:
         """Resume a session with this agent's identity re-attached.
 
         The system prompt is rebuilt fresh at the resumed context's first
-        assemble(), against the session's persisted workspace root
-        (rebuild, don't restore). Raises SessionConfigMismatchError if
-        the session's Context class or workspace don't match this agent's.
-        A session on another model resumes: the model is the session's
-        choice (Session.set_model), passed to run() as an override.
+        assemble() (rebuild, don't restore). Raises
+        SessionConfigMismatchError if the session's Context class doesn't
+        match this agent's. A session on another model resumes: the model is
+        the session's choice (Session.set_model), passed to run() as an
+        override.
 
         wakeup is for hosts that can resume the session later; see
         SessionView.wakeup.
         """
-        meta = await self._session_manager.read_meta(session_id)
-        self._resolve_load_root(meta)
         return await self._session_manager.load_session(
             session_id,
             behavior_prompt=self._behavior_prompt,
             context_sources=self._context_sources,
             context_cls=self._context_cls,
+            workspace=self.workspace,
             wakeup=wakeup,
-        )
-
-    def _resolve_load_root(self, meta: SessionMeta) -> Path:
-        """Pick the workspace root to rebuild the prompt against.
-
-        The session's persisted root wins — a session is bound to its
-        workspace. An agent constructed for a different workspace is an
-        identity mismatch, same category as a wrong model. Sessions
-        predating workspace_root persistence fall back to the agent's
-        constructor root.
-        """
-        if meta.workspace_root is not None:
-            persisted = Path(meta.workspace_root).resolve()
-            if (
-                self._workspace_root is not None
-                and self._workspace_root.resolve() != persisted
-            ):
-                raise SessionConfigMismatchError(
-                    "Cannot resume session bound to a different workspace: "
-                    f"session={str(persisted)!r}, "
-                    f"agent={str(self._workspace_root.resolve())!r}"
-                )
-            return persisted
-        if self._workspace_root is not None:
-            return self._workspace_root
-        raise ValueError(
-            f"Session {meta.session_id!r} has no persisted workspace_root "
-            "and the Agent has none — cannot rebuild the system prompt"
         )
 
     def _llm_for_run(self, llm: LLM | None) -> LLM:

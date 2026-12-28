@@ -65,20 +65,18 @@ class StubLLM:
         return Usage(prompt_tokens=10, completion_tokens=5, total_tokens=15)
 
 
-def make_agent(workspace, text: str = "Hello from stub.") -> Agent:
+def make_agent(text: str = "Hello from stub.") -> Agent:
     return Agent(
         llm=StubLLM(text),
         tools=[],
         prompt="You are a test agent.",
         context_sources=[],
-        workspace_root=workspace,
     )
 
 
 def make_app(tmp_path, agents=None, **kwargs) -> App:
     if agents is None:
-        agents = make_agent(tmp_path / "ws")
-    (tmp_path / "ws").mkdir(exist_ok=True)
+        agents = make_agent()
     return App(agents=agents, sessions_dir=tmp_path / "sessions", **kwargs)
 
 
@@ -187,7 +185,6 @@ def test_health_and_config(tmp_path):
         assert agent_info["name"] == "default"
         assert agent_info["model"] == "stub-model"
         assert agent_info["backend"] == "openai"
-        assert agent_info["workspace_root"] == str(tmp_path / "ws")
         assert agent_info["tools"] == []
 
 
@@ -452,7 +449,6 @@ def test_session_lifecycle(tmp_path):
         assert created.status_code == 201
         session = created.json()
         assert session["agent"] == "default"
-        assert session["workspace_root"] == str(tmp_path / "ws")
         assert session["model"] == "stub-model"
         session_id = session["session_id"]
 
@@ -478,8 +474,8 @@ def test_create_session_unknown_agent(tmp_path):
 
 def test_multi_agent_requires_name(tmp_path):
     agents = {
-        "alpha": make_agent(tmp_path / "ws", text="I am alpha."),
-        "beta": make_agent(tmp_path / "ws", text="I am beta."),
+        "alpha": make_agent(text="I am alpha."),
+        "beta": make_agent(text="I am beta."),
     }
     app = make_app(tmp_path, agents=agents)
     with TestClient(app) as client:
@@ -530,7 +526,7 @@ async def test_send_streams_the_reply_and_saves_it(tmp_path, serve):
 
 
 async def test_send_sets_thinking_for_the_run(tmp_path, serve):
-    agent = make_agent(tmp_path / "ws")
+    agent = make_agent()
     async with serve(make_app(tmp_path, agents=agent)) as http:
         session_id = await create(http)
         await send(http, session_id, "hi", reasoning=False, effort="high")
@@ -570,7 +566,6 @@ async def test_reasoning_streams_and_is_saved(tmp_path, serve):
         tools=[],
         prompt="You are a test agent.",
         context_sources=[],
-        workspace_root=tmp_path / "ws",
     )
     async with serve(make_app(tmp_path, agents=agent)) as http:
         session_id = await create(http)
@@ -637,7 +632,6 @@ def tool_agent(tmp_path, tool: BaseTool, llm: StubLLM | None = None) -> Agent:
         tools=[tool],
         prompt="You are a test agent.",
         context_sources=[],
-        workspace_root=tmp_path / "ws",
     )
 
 
@@ -727,8 +721,8 @@ async def test_image_parts_flushed_after_a_tool_batch_stream(tmp_path, serve):
 
 async def test_send_routes_to_the_sessions_agent(tmp_path, serve):
     agents = {
-        "alpha": make_agent(tmp_path / "ws", text="I am alpha."),
-        "beta": make_agent(tmp_path / "ws", text="I am beta."),
+        "alpha": make_agent(text="I am alpha."),
+        "beta": make_agent(text="I am beta."),
     }
     async with serve(make_app(tmp_path, agents=agents)) as http:
         session_id = await create(http, agent="beta")
@@ -760,7 +754,6 @@ async def test_stop_cuts_off_the_reply_being_written(tmp_path, serve):
         tools=[],
         prompt="You are a test agent.",
         context_sources=[],
-        workspace_root=tmp_path / "ws",
     )
     async with serve(make_app(tmp_path, agents=agent)) as http:
         session_id = await create(http)
@@ -1008,7 +1001,6 @@ def _custom_context_app(tmp_path):
         tools=[],
         prompt="You are a test agent.",
         context_sources=[],
-        workspace_root=tmp_path / "ws",
         context_cls=_WindowedContext,
     )
     return make_app(tmp_path, agents=agent)
@@ -1153,8 +1145,7 @@ def test_user_lifespan_composes(tmp_path, monkeypatch):
 
 
 def test_single_agent_normalizes_to_default(tmp_path):
-    (tmp_path / "ws").mkdir(exist_ok=True)
-    agent = make_agent(tmp_path / "ws")
+    agent = make_agent()
     app = App(agents=agent, sessions_dir=tmp_path / "sessions")
     assert list(app.agents) == ["default"]
     # Registration rebinds session storage onto the App's store.
@@ -1204,7 +1195,7 @@ async def test_a_serve_runs_on_current_loop(tmp_path, unused_tcp_port):
 
 
 def test_an_agent_on_localhost_keeps_it_with_no_local_server_saved(tmp_path):
-    agent = make_agent(tmp_path / "ws")
+    agent = make_agent()
     agent.llm.backend = Backend.LOCALHOST
     with TestClient(make_app(tmp_path, agents=agent)) as client:
         assert "localhost" in client.get("/api/config").json()["backends"]

@@ -184,7 +184,6 @@ class AgentInfo(BaseModel):
 
     name: str
     display_name: str
-    workspace_root: str | None = None
     model: str = Field(description="The agent's own LLM, as built in code.")
     backend: str
     tools: list[str]
@@ -212,7 +211,6 @@ class ConfigResponse(BaseModel):
 
 class SessionResponse(BaseModel):
     session_id: str
-    workspace_root: str | None = None
     agent: str | None = Field(
         default=None,
         description="Registered agent name; null if the sidecar is missing "

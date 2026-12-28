@@ -1,6 +1,6 @@
 """Git status — branch, short status, and recent commits, refreshed per run."""
 
-import asyncio
+import shlex
 from typing import TYPE_CHECKING
 
 from .base import Placement
@@ -8,9 +8,14 @@ from .base import Placement
 if TYPE_CHECKING:
     from ..agent.view import SessionView
 
+TIMEOUT_SECONDS = 10
+SEPARATOR = "--- minimal-agent ---"
+MAX_STATUS_LINES = 50
+
 
 class GitStatusSource:
-    """Gathers current branch, short status, and recent commits.
+    """Gathers current branch, short status, and recent commits, by running
+    git in the session's shell, at its root.
 
     Volatile between runs — the working tree changes as the agent (and the
     user) work — so it rides the message channel, refreshed once per run.
@@ -23,31 +28,28 @@ class GitStatusSource:
         return "gitStatus"
 
     async def gather(self, session: "SessionView") -> str | None:
-        workspace_root = session.workspace_root
-        if workspace_root is None or not (workspace_root / ".git").is_dir():
+        shell = session.shell
+        if shell is None:
             return None
-
-        async def _run(cmd: list[str]) -> str:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=str(workspace_root),
-            )
-            stdout, _ = await proc.communicate()
-            return stdout.decode("utf-8", errors="replace").strip()
-
-        branch, status, log = await asyncio.gather(
-            _run(["git", "branch", "--show-current"]),
-            _run(["git", "status", "--short"]),
-            _run(["git", "log", "--oneline", "-n", "5"]),
+        git = f"git -C {shlex.quote(shell.root)}"
+        result = await shell.run(
+            f"if {git} rev-parse --is-inside-work-tree >/dev/null 2>&1; then "
+            f"{git} branch --show-current; echo {shlex.quote(SEPARATOR)}; "
+            f"{git} status --short; echo {shlex.quote(SEPARATOR)}; "
+            f"{git} log --oneline -n 5; fi",
+            timeout_seconds=TIMEOUT_SECONDS,
         )
+        sections = result.stdout.split(SEPARATOR + "\n")
+        if len(sections) != 3:
+            return None
+        branch, status, log = (section.strip() for section in sections)
 
-        # Truncate status if very long
         status_lines = status.split("\n")
-        if len(status_lines) > 50:
-            remaining = len(status_lines) - 50
-            status = "\n".join(status_lines[:50]) + f"\n... ({remaining} more)"
+        if len(status_lines) > MAX_STATUS_LINES:
+            remaining = len(status_lines) - MAX_STATUS_LINES
+            status = (
+                "\n".join(status_lines[:MAX_STATUS_LINES]) + f"\n... ({remaining} more)"
+            )
 
         parts: list[str] = []
         if branch:

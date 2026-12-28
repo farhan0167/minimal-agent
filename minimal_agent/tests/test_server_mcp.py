@@ -45,7 +45,6 @@ def make_app(tmp_path) -> App:
         tools=[],
         prompt="You are a test agent.",
         context_sources=[],
-        workspace_root=tmp_path / "ws",
     )
     return App(agents=agent, sessions_dir=tmp_path / "sessions")
 

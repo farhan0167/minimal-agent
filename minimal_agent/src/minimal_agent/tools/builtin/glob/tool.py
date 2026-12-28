@@ -1,12 +1,9 @@
 """The `glob` tool — finds files by name pattern."""
 
-import glob as globlib
-from pathlib import Path
-
 from ...base import BaseTool
 from ...context import ToolContext
 from ...results import ValidationErr, ValidationOk, ValidationResult
-from .._filesystem import is_path_within, sort_by_mtime
+from .._filesystem import NO_FILES
 from .schema import GlobInput
 
 MAX_RESULTS = 100
@@ -17,41 +14,20 @@ class Glob(BaseTool[GlobInput, dict]):
     input_schema = GlobInput
     is_read_only = True
 
-    def __init__(self, workspace_root: Path) -> None:
-        self.workspace_root = workspace_root.resolve()
-
     async def validate(self, args: GlobInput, ctx: ToolContext) -> ValidationResult:
+        if ctx.session.files is None:
+            return ValidationErr(NO_FILES)
         if not args.pattern.strip():
             return ValidationErr("Pattern cannot be empty.")
-
-        if args.path is not None:
-            path = Path(args.path)
-            if path.is_absolute() and not is_path_within(path, self.workspace_root):
-                return ValidationErr(
-                    f"Path is outside the workspace root ({self.workspace_root})."
-                )
-
         return ValidationOk()
 
     async def invoke(self, args: GlobInput, ctx: ToolContext) -> dict:
-        search_root = (
-            Path(args.path)
-            if args.path and Path(args.path).is_absolute()
-            else self.workspace_root / (args.path or "")
-        )
-
-        matches = globlib.glob(args.pattern, root_dir=str(search_root), recursive=True)
-
-        # Resolve to absolute paths
-        abs_paths = [str(search_root / m) for m in matches]
-
-        all_files = sort_by_mtime(abs_paths)
-        truncated = len(all_files) > MAX_RESULTS
-
+        found = await ctx.session.files.glob(args.pattern, args.path or "")
+        found.sort(key=lambda info: (-info.modified, info.path))
         return {
-            "filenames": all_files[:MAX_RESULTS],
-            "num_files": len(all_files),
-            "truncated": truncated,
+            "filenames": [info.path for info in found[:MAX_RESULTS]],
+            "num_files": len(found),
+            "truncated": len(found) > MAX_RESULTS,
         }
 
     def render_result_for_assistant(self, out: dict) -> str:

@@ -1,21 +1,47 @@
 """The `start_job`, `job_output` and `stop_job` tools: shell commands that
-run in the background."""
+run in the background, in the session's shell."""
 
+import logging
 from pathlib import Path
 
+from ....agent.wakeup import WakeupFacet
+from ....shell import JobStatus, OnJobExit, Shell
 from ...base import BaseTool
 from ...context import ToolContext
-from ...results import ValidationErr, ValidationResult
+from ...results import ValidationErr, ValidationOk, ValidationResult
 from .._filesystem import truncate_text
-from ..run_shell.helpers import is_command_safe, validate_command
-from .jobs import JobStatus, registry, short_command, status_line
+from ..run_shell.helpers import NO_SHELL, is_command_safe, validate_command
+from .helpers import NOTIFY_LINES, finished_notification, short_command, status_line
 from .schema import JobOutputInput, StartJobInput, StopJobInput
+
+logger = logging.getLogger(__name__)
 
 OUTPUT_LINES = 200
 
 
+def _needs_shell(ctx: ToolContext) -> ValidationResult:
+    if ctx.session.shell is None:
+        return ValidationErr(NO_SHELL)
+    return ValidationOk()
+
+
+def _notify_on_exit(
+    shell: Shell, wakeup: WakeupFacet, session_id: str | None
+) -> OnJobExit:
+    async def notify(job_id: str) -> None:
+        job = await shell.job(job_id, lines=NOTIFY_LINES)
+        try:
+            await wakeup.notify(finished_notification(job))
+        except Exception:
+            logger.exception(
+                "Could not notify session %s that %s finished", session_id, job_id
+            )
+
+    return notify
+
+
 class StartJob(BaseTool[StartJobInput, str]):
-    """Starts a command in the workspace root, in its own process group, and
+    """Starts a command in the background in the session's shell and
     returns its job id at once. Where the host can resume the session
     (ctx.session.wakeup.available), the session is notified when the job
     exits on its own."""
@@ -23,19 +49,21 @@ class StartJob(BaseTool[StartJobInput, str]):
     name = "start_job"
     input_schema = StartJobInput
 
-    def __init__(self, workspace_root: Path) -> None:
-        self.workspace_root = workspace_root.resolve()
-
     async def validate(self, args: StartJobInput, ctx: ToolContext) -> ValidationResult:
+        if ctx.session.shell is None:
+            return ValidationErr(NO_SHELL)
         if not args.command.strip():
             return ValidationErr("Command cannot be empty.")
-        return validate_command(args.command, self.workspace_root)
+        return validate_command(args.command, Path(ctx.session.shell.root))
 
     async def invoke(self, args: StartJobInput, ctx: ToolContext) -> str:
-        job = await registry.start(
-            ctx.session.id, args.command, self.workspace_root, ctx.session.wakeup
+        shell = ctx.session.shell
+        wakeup = ctx.session.wakeup
+        on_exit = (
+            _notify_on_exit(shell, wakeup, ctx.session.id) if wakeup.available else None
         )
-        if ctx.session.wakeup.available:
+        job = await shell.start(args.command, on_exit=on_exit)
+        if on_exit is not None:
             return (
                 f"Started {job.id}. When it finishes you'll be woken with its result, "
                 "so you can end your turn."
@@ -57,8 +85,13 @@ class JobOutput(BaseTool[JobOutputInput, str]):
     input_schema = JobOutputInput
     is_read_only = True
 
+    async def validate(
+        self, args: JobOutputInput, ctx: ToolContext
+    ) -> ValidationResult:
+        return _needs_shell(ctx)
+
     async def invoke(self, args: JobOutputInput, ctx: ToolContext) -> str:
-        job = registry.get(ctx.session.id, args.job_id)
+        job = await ctx.session.shell.job(args.job_id, lines=OUTPUT_LINES)
         if job.line_count == 0:
             return f"{status_line(job)}\n(no output)"
         shown = min(job.line_count, OUTPUT_LINES)
@@ -66,7 +99,7 @@ class JobOutput(BaseTool[JobOutputInput, str]):
             heading = "Output:"
         else:
             heading = f"Output (last {shown} of {job.line_count} lines):"
-        output, _ = truncate_text(job.tail(OUTPUT_LINES))
+        output, _ = truncate_text(job.last_lines)
         return f"{status_line(job)}\n{heading}\n{output}"
 
 
@@ -78,11 +111,15 @@ class StopJob(BaseTool[StopJobInput, str]):
     name = "stop_job"
     input_schema = StopJobInput
 
+    async def validate(self, args: StopJobInput, ctx: ToolContext) -> ValidationResult:
+        return _needs_shell(ctx)
+
     async def invoke(self, args: StopJobInput, ctx: ToolContext) -> str:
-        job = registry.get(ctx.session.id, args.job_id)
+        shell = ctx.session.shell
+        job = await shell.job(args.job_id, lines=0)
         if job.status is JobStatus.STOPPED:
             return f"{job.id} was already stopped."
         if job.status is JobStatus.FINISHED:
             return f"{job.id} already finished with exit code {job.exit_code}."
-        await job.stop()
+        await shell.stop(args.job_id)
         return f"Stopped {job.id}."

@@ -85,7 +85,6 @@ async def start(connect, tmp_path):
             tools=list(tools),
             prompt="Test agent.",
             context_sources=[],
-            workspace_root=tmp_path,
             session_manager=SessionManager(storage=storage),
         )
         agents = {"default": agent}
@@ -302,14 +301,13 @@ async def default_schema():
     await drop_schema("minimal_agent")
 
 
-def agents_on(llm, workspace) -> dict[str, Agent]:
+def agents_on(llm) -> dict[str, Agent]:
     return {
         "default": Agent(
             llm,
             tools=[],
             prompt="Test agent.",
             context_sources=[],
-            workspace_root=workspace,
         )
     }
 
@@ -328,12 +326,10 @@ async def test_a_client_in_another_process_talks_to_the_apps_workers(
     default_schema, tmp_path
 ):
     app_llm = ScriptedLLM(["Hello from the app."])
-    app = App(agents=agents_on(app_llm, tmp_path), database=URL)
+    app = App(agents=agents_on(app_llm), database=URL)
 
     async with app.router.lifespan_context(app):
-        async with SessionClient(
-            agents_on(ScriptedLLM([]), tmp_path), database=URL
-        ) as client:
+        async with SessionClient(agents_on(ScriptedLLM([])), database=URL) as client:
             transcript = await reply_to(client, "hi")
 
     assert transcript == [(Role.USER, "hi"), (Role.ASSISTANT, "Hello from the app.")]
@@ -343,12 +339,10 @@ async def test_a_client_in_another_process_talks_to_the_apps_workers(
 async def test_run_worker_runs_sessions_until_sigterm(default_schema, tmp_path):
     worker_llm = ScriptedLLM(["Hello from the worker."])
     worker = asyncio.create_task(
-        run_worker(agents_on(worker_llm, tmp_path)["default"], database=URL)
+        run_worker(agents_on(worker_llm)["default"], database=URL)
     )
 
-    async with SessionClient(
-        agents_on(ScriptedLLM([]), tmp_path), database=URL
-    ) as client:
+    async with SessionClient(agents_on(ScriptedLLM([])), database=URL) as client:
         transcript = await reply_to(client, "hi")
     os.kill(os.getpid(), signal.SIGTERM)
     await asyncio.wait_for(worker, timeout=10)

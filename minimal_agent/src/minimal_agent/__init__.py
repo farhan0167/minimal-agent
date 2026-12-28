@@ -5,7 +5,9 @@ build, run, and serve an agent, plus the two extension points you need to
 write a tool (`BaseTool`, `ToolContext`). The submodules hold the full
 surface — `minimal_agent.llm` (message parts, reasoning, streaming),
 `minimal_agent.audit` (session introspection), `minimal_agent.tools.builtin`
-(the tool suite), `minimal_agent.context_sources`.
+(the tool suite), `minimal_agent.files` and `minimal_agent.shell` (the
+interfaces a session's files and shell implement),
+`minimal_agent.context_sources`.
 """
 
 from typing import TYPE_CHECKING
@@ -18,6 +20,7 @@ from .agent import (
     SessionManager,
     SessionView,
     Transcript,
+    Workspace,
 )
 from .audit import (
     ReconstructedCall,
@@ -31,7 +34,9 @@ from .audit import (
     single_run,
 )
 from .config import Backend, Settings, settings
+from .files import LocalFiles
 from .llm import LLM, Message, Role
+from .shell import LocalShell
 from .tools import BaseTool, ToolContext
 
 _SERVER_EXTRA_HINT = (
@@ -70,6 +75,8 @@ __all__ = [
     "Backend",
     "BaseTool",
     "Context",
+    "LocalFiles",
+    "LocalShell",
     "Message",
     "ReconstructedCall",
     "Role",
@@ -83,6 +90,7 @@ __all__ = [
     "SpawnedAgent",
     "ToolContext",
     "Transcript",
+    "Workspace",
     "find_agent_scope",
     "reconstruct_call",
     "run_summaries",

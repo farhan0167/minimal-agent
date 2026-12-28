@@ -82,7 +82,6 @@ def make_setup(tmp_path):
             tools=list(tools),
             prompt="Test agent.",
             context_sources=[],
-            workspace_root=tmp_path,
             session_manager=SessionManager(base_dir=sessions_dir),
         )
         agents = {"default": agent}
