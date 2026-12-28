@@ -60,8 +60,8 @@ llm = LLM(
 agent = Agent(
     llm=llm,
     tools=[ReadFile(), RunShell()],
-    files=lambda session_id: LocalFiles(workspace),
-    shell=lambda session_id: LocalShell(workspace),
+    files=LocalFiles(workspace),
+    shell=LocalShell(workspace),
 )
 
 
@@ -158,7 +158,7 @@ workspace = Path.cwd()
 agent = Agent(
     llm=LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND),
     tools=[ReadFile()],
-    files=lambda session_id: LocalFiles(workspace),
+    files=LocalFiles(workspace),
 )
 
 

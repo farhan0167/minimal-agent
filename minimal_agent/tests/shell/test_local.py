@@ -20,6 +20,21 @@ def test_it_is_a_shell(tmp_path: Path):
     assert isinstance(LocalShell(tmp_path), Shell)
 
 
+async def test_for_session_is_a_new_shell_in_the_same_root(
+    tmp_path: Path, shell: LocalShell
+):
+    (tmp_path / "sub").mkdir()
+    await shell.run("cd sub", timeout_seconds=5)
+    other = shell.for_session("s-2")
+    try:
+        result = await other.run("pwd", timeout_seconds=5)
+    finally:
+        await other.close()
+
+    assert other is not shell
+    assert result.stdout.strip() == str(tmp_path.resolve())
+
+
 async def test_commands_start_in_the_root(tmp_path: Path, shell: LocalShell):
     result = await shell.run("pwd", timeout_seconds=5)
     assert result.stdout.strip() == str(tmp_path.resolve())

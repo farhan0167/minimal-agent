@@ -47,8 +47,8 @@ llm = LLM(
 agent = Agent(
     llm=llm,
     tools=[ReadFile(), RunShell()],
-    files=lambda session_id: LocalFiles(workspace),   # what read_file reads
-    shell=lambda session_id: LocalShell(workspace),   # where run_shell runs
+    files=LocalFiles(workspace),   # what read_file reads
+    shell=LocalShell(workspace),   # where run_shell runs
 )
 
 app = App(agents=agent)          # or {"swe": swe_agent, "research": research_agent}
@@ -155,7 +155,7 @@ Sessions are persisted to disk automatically. To pick up where you left off:
 session = await agent.load_session("20260408-143022-a1b2")  # id from a previous create_session()
 ```
 
-The agent rebuilds the system prompt fresh (rebuild, don't restore — nothing stale is replayed), with the session's files and shell from the agent's `files` and `shell` functions, and raises `SessionConfigMismatchError` if the session was created with a different Context class. A session on another model resumes: the model is the session's own (`session.set_model(backend=..., model=...)`), and you run it with `agent.run(context, llm=...)`.
+The agent rebuilds the system prompt fresh (rebuild, don't restore — nothing stale is replayed), with the session's files and shell from the agent's `files` and `shell`, and raises `SessionConfigMismatchError` if the session was created with a different Context class. A session on another model resumes: the model is the session's own (`session.set_model(backend=..., model=...)`), and you run it with `agent.run(context, llm=...)`.
 
 ### Messages mid-run and stopping
 
@@ -194,7 +194,7 @@ async def main() -> None:
     workspace = Path.cwd()
     llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
     agent = Agent(
-        llm=llm, tools=[RunShell()], shell=lambda session_id: LocalShell(workspace)
+        llm=llm, tools=[RunShell()], shell=LocalShell(workspace)
     )
     session = await agent.create_session()
     session.context.add(Message(role=Role.USER, content="Count the Python files here, one folder at a time."))
@@ -245,7 +245,7 @@ async def main() -> None:
     workspace = Path.cwd()
     llm = LLM(model=settings.LLM_MODEL, backend=settings.LLM_BACKEND)
     agent = Agent(
-        llm=llm, tools=[RunShell()], shell=lambda session_id: LocalShell(workspace)
+        llm=llm, tools=[RunShell()], shell=LocalShell(workspace)
     )
     session = await agent.create_session()
     session.context.add(Message(role=Role.USER, content="Delete the build folder."))
@@ -397,7 +397,7 @@ agent = Agent(
         ]),
         CancelWait(),
     ],
-    shell=lambda session_id: LocalShell(workspace),
+    shell=LocalShell(workspace),
 )
 app = App(agents=agent)
 
@@ -575,7 +575,7 @@ You only touch scopes when writing a tool that embeds an agent; everything else 
 
 ### Files and shell
 
-The file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) work on the session's **files**, and `run_shell` and the job tools on its **shell**. The tools are built with nothing. The agent says what each session gets, with a function from the session's id:
+The file tools (`read_file`, `write_file`, `edit_file`, `glob`, `grep`) work on the session's **files**, and `run_shell` and the job tools on its **shell**. The tools are built with nothing. The agent says what each session gets:
 
 ```python
 from pathlib import Path
@@ -587,8 +587,8 @@ repo = Path("/Users/me/my-repo")
 coder = Agent(
     llm=llm,
     tools=[ReadFile(), WriteFile(), Grep(), Glob(), RunShell()],
-    files=lambda session_id: LocalFiles(repo),
-    shell=lambda session_id: LocalShell(repo),
+    files=LocalFiles(repo),
+    shell=LocalShell(repo),
 )
 
 notes = Path("/data/notes")
@@ -601,11 +601,11 @@ research_bot = Agent(
 support_bot = Agent(llm=llm, tools=[])
 ```
 
-- The coding agent: every session works on your repo, and each gets a shell of its own that starts there, so a `cd` in one session is never seen in another.
-- The research bot: each session gets its own folder, and no shell.
+- The coding agent: every session works on your repo. The `LocalShell` you pass is a template: each session gets a shell of its own that starts there (`shell.for_session()`), so a `cd` in one session is never seen in another.
+- The research bot: a function from the session's id gives each session its own folder. No shell.
 - The support bot: no files and no shell. A file or shell tool given to it fails with "This session has no files" or "...no shell".
 
-For files per user, look up who owns the session id and return that user's folder. What your function returns is what the session can see: the SDK doesn't know your users, so giving each session the right folder (or, with a sandbox, the right volume) is up to your app. The agent calls each function once per session in a process, the first time the session runs, so a shell keeps its state between runs. Deleting the session (`client.delete()`) closes its shell and stops its jobs.
+Pass an object when every session gets the same thing, and a function from the session's id when the answer depends on the session. For files per user, the function looks up who owns the session id and returns that user's folder. What it returns is what the session can see: the SDK doesn't know your users, so giving each session the right folder (or, with a sandbox, the right volume) is up to your app. The agent makes each session's files and shell once per session in a process, the first time the session runs, so a shell keeps its state between runs. Deleting the session (`client.delete()`) closes its shell and stops its jobs.
 
 The model sees paths relative to the root of the files, such as `notes/todo.md`. An absolute path inside the root works too; one outside it is refused. `edit_file` and `write_file` refuse a file the session hasn't read, or that changed since it read it.
 
@@ -702,7 +702,7 @@ spawn_agents = SpawnAgents(
 agent = Agent(
     llm=llm,
     tools=[*builtin_tools, spawn_agents],
-    files=lambda session_id: LocalFiles(workspace),
+    files=LocalFiles(workspace),
 )
 ```
 
@@ -896,8 +896,8 @@ agent = Agent(
     tools=[ReadFile(), Grep(), Glob()],
     prompt=Path("review_agent.md"),
     context_sources=[GitStatusSource()],  # git status but no directory tree
-    files=lambda session_id: LocalFiles(workspace),
-    shell=lambda session_id: LocalShell(workspace),
+    files=LocalFiles(workspace),
+    shell=LocalShell(workspace),
 )
 ```
 
@@ -970,8 +970,8 @@ agent = Agent(
     llm=llm,
     tools=[...],
     context_sources=[PackageJsonSource(), GitStatusSource()],
-    files=lambda session_id: LocalFiles(workspace),
-    shell=lambda session_id: LocalShell(workspace),
+    files=LocalFiles(workspace),
+    shell=LocalShell(workspace),
 )
 ```
 

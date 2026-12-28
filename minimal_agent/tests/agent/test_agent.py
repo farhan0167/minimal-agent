@@ -402,6 +402,25 @@ async def test_a_session_gets_its_files_and_shell_from_the_agents_functions(
     assert view.shell.root == str((tmp_path / session.session_id).resolve())
 
 
+async def test_a_files_object_is_shared_and_a_shell_object_is_copied_per_session(
+    tmp_path,
+):
+    files = LocalFiles(tmp_path)
+    shell = LocalShell(tmp_path)
+    agent = _make_factory_agent(
+        base_dir=tmp_path / "sessions", files=files, shell=shell
+    )
+
+    first = (await agent.create_session()).context.session
+    second = (await agent.create_session()).context.session
+
+    assert first.files is files
+    assert second.files is files
+    assert first.shell is not shell
+    assert first.shell is not second.shell
+    assert first.shell.root == second.shell.root == shell.root
+
+
 async def test_each_function_is_called_once_per_session(tmp_path):
     calls = []
 
@@ -412,7 +431,7 @@ async def test_each_function_is_called_once_per_session(tmp_path):
     agent = _make_factory_agent(
         base_dir=tmp_path / "sessions",
         files=files,
-        shell=lambda session_id: LocalShell(tmp_path),
+        shell=LocalShell(tmp_path),
     )
     first = await agent.create_session()
     second = await agent.create_session()
@@ -437,7 +456,7 @@ async def test_close_workspace_closes_the_shell_and_forgets_the_workspace(
 ):
     agent = _make_factory_agent(
         base_dir=tmp_path / "sessions",
-        shell=lambda session_id: LocalShell(tmp_path),
+        shell=LocalShell(tmp_path),
     )
     session = await agent.create_session()
     shell = session.context.session.shell
@@ -726,8 +745,8 @@ async def test_default_agent_injects_git_status_into_user_message(tmp_path):
     agent = Agent(
         llm=llm,
         tools=[],
-        files=lambda session_id: LocalFiles(ws),
-        shell=lambda session_id: LocalShell(ws),
+        files=LocalFiles(ws),
+        shell=LocalShell(ws),
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
     session = await agent.create_session()

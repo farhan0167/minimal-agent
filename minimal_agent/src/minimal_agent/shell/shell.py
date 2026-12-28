@@ -3,7 +3,8 @@
 A session gets its Shell from its agent (Agent(shell=...)), and run_shell
 and the job tools reach it as ctx.session.shell. A Shell keeps its state
 between commands, such as the folder a cd moved to, so each session needs
-its own.
+its own: the Shell given to the agent is a template, and each session gets
+template.for_session(session_id).
 """
 
 from collections.abc import Awaitable, Callable
@@ -56,6 +57,10 @@ class Shell(Protocol):
     @property
     def root(self) -> str:
         """The folder commands start in."""
+        ...
+
+    def for_session(self, session_id: str) -> "Shell":
+        """A new Shell like this one, for the session with this id."""
         ...
 
     async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:

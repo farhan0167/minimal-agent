@@ -63,7 +63,7 @@ agent = Agent(
         WriteFile(),
     ],
     prompt=behavior,
-    files=lambda session_id: LocalFiles(workspace),
+    files=LocalFiles(workspace),
 )
 app = App(agents=agent)
 

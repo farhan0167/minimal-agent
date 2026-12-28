@@ -31,7 +31,7 @@ Every example follows the same three lines you'll find in the top-level
 
 ```python
 llm = LLM(model="gpt-4o-mini", backend="openai", api_key=os.environ["OPENAI_API_KEY"])
-agent = Agent(llm=llm, tools=[...], files=lambda session_id: LocalFiles(Path.cwd()))
+agent = Agent(llm=llm, tools=[...], files=LocalFiles(Path.cwd()))
 app = App(agents=agent)
 ```
 

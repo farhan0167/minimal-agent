@@ -68,8 +68,8 @@ spawn_agents = SpawnAgents(llm=llm, available_tools={tool.name: tool for tool in
 agent = Agent(
     llm=llm,
     tools=[*tools, spawn_agents],
-    files=lambda session_id: LocalFiles(workspace),
-    shell=lambda session_id: LocalShell(workspace),
+    files=LocalFiles(workspace),
+    shell=LocalShell(workspace),
     skills_from=workspace,
 )
 

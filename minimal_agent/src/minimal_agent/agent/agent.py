@@ -104,15 +104,20 @@ class Agent:
         context_sources: list[ContextSource] | None = None,
         context_cls: type[Context] = Context,
         max_turns: int = 10,
-        files: Callable[[str], Files] | None = None,
-        shell: Callable[[str], Shell] | None = None,
+        files: Files | Callable[[str], Files] | None = None,
+        shell: Shell | Callable[[str], Shell] | None = None,
         skills_from: Path | None = None,
         session_manager: SessionManager | None = None,
     ) -> None:
-        """files and shell are functions from a session's id to its Files
-        and its Shell, so the app chooses them per session; leave one out
+        """files and shell say what each session works on; leave one out
         and sessions have none. The file tools need files; run_shell and
-        the job tools need a shell. See Agent.workspace().
+        the job tools need a shell.
+
+        files is a Files every session shares, such as LocalFiles(repo), or
+        a function from a session's id to its Files, such as a folder per
+        chat. shell is a Shell, such as LocalShell(repo), that each session
+        gets its own copy of (Shell.for_session), or a function from a
+        session's id to its Shell. See Agent.workspace().
 
         skills_from is a folder to find skills from: .minimal_agent/skills/
         there and in each folder above it, then ~/.minimal_agent/skills/.
@@ -233,17 +238,27 @@ class Agent:
         return [t.name for t in tools if t.name in self._own_tools]
 
     def workspace(self, session_id: str) -> Workspace:
-        """The session's files and shell, from the functions the agent was
-        built with. Each function is called once per session in this
+        """The session's files and shell, made once per session in this
         process, so a shell keeps its state between runs."""
         workspace = self._workspaces.get(session_id)
         if workspace is None:
             workspace = Workspace(
-                files=self._files(session_id) if self._files else None,
-                shell=self._shell(session_id) if self._shell else None,
+                files=self._files_for(session_id), shell=self._shell_for(session_id)
             )
             self._workspaces[session_id] = workspace
         return workspace
+
+    def _files_for(self, session_id: str) -> Files | None:
+        if callable(self._files):
+            return self._files(session_id)
+        return self._files
+
+    def _shell_for(self, session_id: str) -> Shell | None:
+        if self._shell is None:
+            return None
+        if callable(self._shell):
+            return self._shell(session_id)
+        return self._shell.for_session(session_id)
 
     async def close_workspace(self, session_id: str) -> None:
         """Close the session's shell, which stops its jobs, and forget its

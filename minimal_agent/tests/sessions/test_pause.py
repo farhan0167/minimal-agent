@@ -139,7 +139,7 @@ def make_setup(tmp_path: Path):
             tools=tools,
             prompt="Test agent.",
             context_sources=[],
-            shell=lambda session_id: LocalShell(tmp_path),
+            shell=LocalShell(tmp_path),
             session_manager=SessionManager(base_dir=tmp_path / "sessions"),
         )
         feed = MemoryFeed()

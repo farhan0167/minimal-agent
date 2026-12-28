@@ -35,7 +35,8 @@ class LocalShell:
     """Commands on this machine, starting in root. They run one at a time
     in one shell process, started by the first command, so a cd or export
     carries to the next. If that process dies, the next command starts a
-    new one in root. Give each session its own LocalShell."""
+    new one in root. for_session() gives each session a LocalShell of its
+    own in the same root."""
 
     def __init__(self, root: Path | str) -> None:
         self._root = Path(root).resolve()
@@ -49,6 +50,9 @@ class LocalShell:
     @property
     def root(self) -> str:
         return str(self._root)
+
+    def for_session(self, session_id: str) -> "LocalShell":
+        return LocalShell(self._root)
 
     async def run(self, command: str, *, timeout_seconds: float) -> ShellResult:
         if self._shell is None or self._shell.has_exited:

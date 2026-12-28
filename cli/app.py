@@ -57,8 +57,8 @@ def _build_agent(workspace: Path) -> Agent:
     return Agent(
         llm=llm,
         tools=[*builtin_tools, spawn_agents, AskUser()],
-        files=lambda session_id: LocalFiles(workspace),
-        shell=lambda session_id: LocalShell(workspace),
+        files=LocalFiles(workspace),
+        shell=LocalShell(workspace),
         skills_from=workspace,
         session_manager=SessionManager(base_dir=Path(settings.SESSIONS_DIR)),
     )

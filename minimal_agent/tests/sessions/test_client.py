@@ -398,7 +398,7 @@ async def test_delete_closes_the_sessions_shell(tmp_path):
         tools=[],
         prompt="Test agent.",
         context_sources=[],
-        shell=lambda session_id: LocalShell(tmp_path),
+        shell=LocalShell(tmp_path),
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
     client, _ = build(tmp_path, {"default": agent})
