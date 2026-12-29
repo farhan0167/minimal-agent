@@ -24,6 +24,7 @@ from minimal_agent.sessions import (
     local_inbox,
 )
 from minimal_agent.sessions.items import utc_now
+from minimal_agent.shell import LocalShell
 from minimal_agent.tools.base import BaseTool
 from minimal_agent.tools.builtin import (
     AskUser,
@@ -129,7 +130,7 @@ def make_setup(tmp_path: Path):
             AskUser(),
             WaitFor(EVENTS),
             CancelWait(),
-            StartJob(tmp_path),
+            StartJob(),
             PressStop(inbox),
             *extra_tools,
         ]
@@ -138,7 +139,7 @@ def make_setup(tmp_path: Path):
             tools=tools,
             prompt="Test agent.",
             context_sources=[],
-            workspace_root=tmp_path,
+            shell=LocalShell(tmp_path),
             session_manager=SessionManager(base_dir=tmp_path / "sessions"),
         )
         feed = MemoryFeed()

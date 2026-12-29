@@ -36,9 +36,6 @@ async def get_config(
             AgentInfo(
                 name=name,
                 display_name=display_name(name),
-                workspace_root=(
-                    str(agent.workspace_root) if agent.workspace_root else None
-                ),
                 model=agent.llm.model,
                 backend=str(agent.llm.backend),
                 tools=[t.name for t in agent.tools],

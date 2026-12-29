@@ -69,8 +69,9 @@ class ToolContext:
     # Set by a host that can ask the user and wait for the answer; ask_user
     # uses it. Without one, ask_user pauses the session instead.
     ask_callback: Optional[AskCallback] = field(default=None)
-    # The session this tool call is running in, as seen from inside: the
-    # workspace root, the conversation so far (ctx.session.transcript), a
+    # The session this tool call is running in, as seen from inside: its
+    # files and shell (ctx.session.files, ctx.session.shell), the
+    # conversation so far (ctx.session.transcript), a
     # per-session directory to remember things in (ctx.session.state_dir),
     # the event seam, and spawn() for tools that run their own agent:
     #     with ctx.session.spawn(spawned_by=self.name, task=...,

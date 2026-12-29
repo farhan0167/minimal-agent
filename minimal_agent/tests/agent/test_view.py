@@ -13,10 +13,11 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel
 
-from minimal_agent.agent import Context, SessionManager, SessionView
+from minimal_agent.agent import Context, SessionManager, SessionView, Workspace
 from minimal_agent.agent.scope import NullScope
 from minimal_agent.context_sources import Placement
 from minimal_agent.events import SourceFailed
+from minimal_agent.files import LocalFiles
 from minimal_agent.llm.types import Message, Role, ToolCall
 from minimal_agent.tools import BaseTool, ToolContext
 
@@ -25,12 +26,9 @@ def _manager(tmp_path: Path) -> SessionManager:
     return SessionManager(base_dir=tmp_path / "sessions")
 
 
-async def _session(tmp_path: Path, workspace_root: Path | None = None, **kwargs):
+async def _session(tmp_path: Path, **kwargs):
     return await _manager(tmp_path).create_session(
-        model="test-model",
-        backend="openai",
-        workspace_root=str(workspace_root) if workspace_root else None,
-        **kwargs,
+        model="test-model", backend="openai", **kwargs
     )
 
 
@@ -142,15 +140,17 @@ class TestStateDir:
 
 
 class TestIdentity:
-    async def test_recorded_session_carries_its_id_and_root(self, tmp_path):
-        ws = tmp_path / "ws"
-        ws.mkdir()
-        session = await _session(tmp_path, workspace_root=ws)
+    async def test_recorded_session_carries_its_id_and_workspace(self, tmp_path):
+        files = LocalFiles(tmp_path)
+        session = await _session(
+            tmp_path, workspace=lambda session_id: Workspace(files=files)
+        )
 
         view = session.context.session
 
         assert view.id == session.session_id
-        assert view.workspace_root == ws
+        assert view.files is files
+        assert view.shell is None
 
     def test_bare_context_has_no_session_id(self):
         assert Context().session.id is None

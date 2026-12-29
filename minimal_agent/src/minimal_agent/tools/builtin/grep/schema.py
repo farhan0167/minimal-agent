@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 class GrepInput(BaseModel):
     """Search file contents using regular expressions.
 
-    Returns matching file paths sorted by modification time. Use
+    Returns matching file paths, most recently changed first. Use
     output_mode='content' to see matching lines with context.
     """
 
@@ -18,17 +18,12 @@ class GrepInput(BaseModel):
     )
     path: Optional[str] = Field(
         None,
-        description="File or directory to search in. "
-        "Defaults to the current working directory.",
+        description="File or folder to search in, relative to the root of "
+        "your files. Defaults to the root.",
     )
     glob: Optional[str] = Field(
         None,
         description='Glob pattern to filter files (e.g. "*.py", "*.{ts,tsx}").',
-    )
-    type: Optional[str] = Field(
-        None,
-        description='File type to search (e.g. "py", "js", "rust"). '
-        "More efficient than glob for standard file types.",
     )
     output_mode: Literal["files_with_matches", "content", "count"] = Field(
         "files_with_matches",

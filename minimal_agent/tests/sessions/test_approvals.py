@@ -99,7 +99,6 @@ def make_setup(tmp_path: Path):
             tools=[tool, Look()],
             prompt="Test agent.",
             context_sources=[],
-            workspace_root=tmp_path,
             session_manager=SessionManager(base_dir=tmp_path / "sessions"),
         )
         feed = MemoryFeed()

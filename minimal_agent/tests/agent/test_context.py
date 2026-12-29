@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import pytest
 
 from minimal_agent.agent import FileStorage, Recording
@@ -86,13 +84,13 @@ class _LiveSource:
         self.name = name
         self.placement = placement
         self.calls = 0
-        self.seen_workspace_root = None
+        self.seen_files = None
         self._raises = raises
         self._content = content
 
     async def gather(self, env) -> str | None:
         self.calls += 1
-        self.seen_workspace_root = env.workspace_root
+        self.seen_files = env.files
         if self._raises:
             raise RuntimeError("gather blew up")
         if self._content is None:
@@ -100,7 +98,7 @@ class _LiveSource:
         return f"{self._content} (gather {self.calls})"
 
 
-def _live_context(*sources, workspace_root="ws", store=None) -> Context:
+def _live_context(*sources, store=None) -> Context:
     scope = NullScope()
     if store is not None:
         scope.store = store
@@ -108,7 +106,6 @@ def _live_context(*sources, workspace_root="ws", store=None) -> Context:
         behavior_prompt="sys",
         scope=scope,
         context_sources=list(sources),
-        workspace_root=Path(workspace_root) if workspace_root else None,
     )
 
 
@@ -283,18 +280,18 @@ async def test_all_sources_none_returns_clean_projection():
     assert await ctx.assemble() == ctx.get_messages()
 
 
-async def test_no_workspace_root_still_gathers():
-    """Gathering is not gated on a workspace root: the env always exists, so
-    every source runs and decides for itself whether it has anything to say
-    (the built-ins return None when env.workspace_root is None)."""
+async def test_no_files_still_gathers():
+    """Gathering is not gated on files: the env always exists, so every
+    source runs and decides for itself whether it has anything to say (the
+    built-ins return None when the session has no files or shell)."""
     src = _LiveSource(placement=Placement.RUN)
-    ctx = _live_context(src, workspace_root=None)
+    ctx = _live_context(src)
     ctx.add(Message(role=Role.USER, content="hi"))
 
     msgs = await ctx.assemble()
 
     assert src.calls == 1
-    assert src.seen_workspace_root is None
+    assert src.seen_files is None
     assert '<context name="live">' in msgs[-1].content
 
 
@@ -348,9 +345,7 @@ class _Recorder:
         self.envelopes.append(env)
 
 
-def _recorded_context(
-    *sources, behavior_prompt="sys", workspace_root="ws"
-) -> tuple[Context, "_Recorder"]:
+def _recorded_context(*sources, behavior_prompt="sys") -> tuple[Context, "_Recorder"]:
     rec = _Recorder()
     scope = NullScope()
     scope.events = EventEmitter(sinks=[rec])
@@ -358,7 +353,6 @@ def _recorded_context(
         behavior_prompt=behavior_prompt,
         scope=scope,
         context_sources=list(sources),
-        workspace_root=Path(workspace_root) if workspace_root else None,
     )
     return ctx, rec
 
@@ -553,7 +547,7 @@ async def test_preview_shares_snapshot_with_run():
 async def test_session_source_without_behavior_prompt_still_renders_system():
     src = _LiveSource(name="tree", placement=Placement.SESSION)
     scope = NullScope()
-    ctx = Context(scope=scope, context_sources=[src], workspace_root=Path("ws"))
+    ctx = Context(scope=scope, context_sources=[src])
     ctx.add(Message(role=Role.USER, content="hi"))
 
     msgs = await ctx.assemble()

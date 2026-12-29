@@ -1,17 +1,19 @@
 """AGENTS.md — human-authored project instructions injected per run."""
 
 import re
-from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..files import PathOutsideFiles
 from .base import Placement
 
 if TYPE_CHECKING:
     from ..agent.view import SessionView
+    from ..files import Files
 
 
 class AgentsMdSource:
-    """Injects the workspace's AGENTS.md as dynamic context, once per run.
+    """Injects the AGENTS.md at the root of the session's files as dynamic
+    context, once per run.
 
     AGENTS.md is a human-authored, project-level instruction file (the
     cross-tool convention popularized by Codex; analogous to Claude Code's
@@ -23,10 +25,10 @@ class AgentsMdSource:
     Missing or blank file → None (nothing injected).
 
     Imports: a line that is exactly `@<path>` (after optional leading
-    whitespace) is replaced by the contents of `<path>`, resolved relative to
-    the workspace root. This lets AGENTS.md pull in a sibling file, e.g.
+    whitespace) is replaced by the contents of `<path>`, a path in the
+    session's files. This lets AGENTS.md pull in a sibling file, e.g.
     `@CLAUDE.md`. Expansion is one level deep (imported files' own `@` lines
-    are left literal) and root-scoped; a missing target leaves the line as-is.
+    are left literal); a missing target leaves the line as-is.
     """
 
     placement = Placement.RUN
@@ -39,38 +41,29 @@ class AgentsMdSource:
         return "agentsMd"
 
     async def gather(self, session: "SessionView") -> str | None:
-        workspace_root = session.workspace_root
-        if workspace_root is None:
+        files = session.files
+        if files is None:
             return None
-        path = workspace_root / self._FILENAME
-        try:
-            raw = path.read_text(encoding="utf-8")
-        except (FileNotFoundError, OSError):
+        raw = await self._read(files, self._FILENAME)
+        if raw is None:
             return None
-
-        expanded = self._expand_imports(raw, workspace_root)
+        expanded = await self._expand_imports(raw, files)
         return expanded if expanded.strip() else None
 
-    def _expand_imports(self, text: str, workspace_root: Path) -> str:
+    async def _expand_imports(self, text: str, files: "Files") -> str:
         out: list[str] = []
         for line in text.splitlines():
             match = self._IMPORT_RE.match(line)
             if match is None:
                 out.append(line)
                 continue
-            imported = self._read_import(match.group("path"), workspace_root)
+            imported = await self._read(files, match.group("path"))
             # Missing/unreadable target → leave the line literal.
-            out.append(imported if imported is not None else line)
+            out.append(imported.rstrip("\n") if imported is not None else line)
         return "\n".join(out)
 
-    def _read_import(self, rel_path: str, workspace_root: Path) -> str | None:
-        target = workspace_root / rel_path
-        # Root-scoped: never resolve outside the workspace root.
+    async def _read(self, files: "Files", path: str) -> str | None:
         try:
-            target.resolve().relative_to(workspace_root.resolve())
-        except ValueError:
-            return None
-        try:
-            return target.read_text(encoding="utf-8").rstrip("\n")
-        except (FileNotFoundError, OSError):
+            return (await files.read(path)).decode("utf-8")
+        except (OSError, UnicodeDecodeError, PathOutsideFiles):
             return None

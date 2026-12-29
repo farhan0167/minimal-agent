@@ -22,6 +22,7 @@ from minimal_agent.sessions import (
     UnknownAgentError,
 )
 from minimal_agent.sessions.items import utc_now
+from minimal_agent.shell import JobStatus, LocalShell
 
 from .helpers import Call, HoldTool, ScriptedLLM, SlowLLM
 
@@ -61,7 +62,6 @@ def make_agent(tmp_path: Path, llm, tools=()) -> Agent:
         tools=list(tools),
         prompt="Test agent.",
         context_sources=[],
-        workspace_root=tmp_path,
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
 
@@ -107,7 +107,6 @@ async def test_the_design_docs_test_worker_example(tmp_path: Path):
         StubLLM("Hi there."),
         tools=[],
         prompt="Test agent.",
-        workspace_root=tmp_path,
         session_manager=manager,
     )
     agents = {"default": agent}
@@ -391,6 +390,26 @@ async def test_delete_removes_the_transcript_and_the_queue(make_setup, tmp_path)
     assert await setup.client.inbox.pending(sid) == []
     with pytest.raises(SessionNotFoundError):
         await setup.client.transcript(sid)
+
+
+async def test_delete_closes_the_sessions_shell(tmp_path):
+    agent = Agent(
+        ScriptedLLM([]),
+        tools=[],
+        prompt="Test agent.",
+        context_sources=[],
+        shell=LocalShell(tmp_path),
+        session_manager=SessionManager(base_dir=tmp_path / "sessions"),
+    )
+    client, _ = build(tmp_path, {"default": agent})
+    sid = await client.create()
+    shell = agent.workspace(sid).shell
+    job = await shell.start("sleep 30")
+
+    await client.delete(sid)
+    client.inbox.close()
+
+    assert (await shell.job(job.id, lines=0)).status == JobStatus.STOPPED
 
 
 async def test_transcript_is_the_saved_conversation(make_setup):

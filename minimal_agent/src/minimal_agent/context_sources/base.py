@@ -45,8 +45,8 @@ class ContextSource(Protocol):
         Returning None means this source has nothing to contribute
         (e.g., git status in a non-git directory). The caller skips it.
 
-        `session` is the session as seen from inside: the workspace root the
-        agent acts in, the conversation so far, and a per-session state
+        `session` is the session as seen from inside: its files and shell,
+        the conversation so far, and a per-session state
         directory to read what tools have written. Everything
         session-specific arrives here, per call — a source is a stateless
         object, safe to share across every session its agent serves.

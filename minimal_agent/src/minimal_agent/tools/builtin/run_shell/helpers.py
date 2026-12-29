@@ -5,6 +5,8 @@ from pathlib import Path
 
 from ...results import ValidationErr, ValidationOk, ValidationResult
 
+NO_SHELL = "This session has no shell."
+
 BANNED_COMMANDS: frozenset[str] = frozenset(
     {
         "curl",
@@ -134,7 +136,7 @@ def is_command_safe(command: str) -> bool:
     return all(_is_segment_safe(seg) for seg in segments)
 
 
-def validate_command(command: str, workspace_root: Path) -> ValidationResult:
+def validate_command(command: str, root: Path) -> ValidationResult:
     """Check *command* against banned-command and cd-containment rules."""
     cmd_names = _extract_command_names(command)
 
@@ -155,12 +157,10 @@ def validate_command(command: str, workspace_root: Path) -> ValidationResult:
         ):
             target = target[1:-1]
 
-        resolved = (workspace_root / target).resolve()
+        resolved = (root / target).resolve()
         try:
-            resolved.relative_to(workspace_root.resolve())
+            resolved.relative_to(root.resolve())
         except ValueError:
-            return ValidationErr(
-                f"Cannot cd outside the workspace root ({workspace_root})."
-            )
+            return ValidationErr(f"Cannot cd outside {root}.")
 
     return ValidationOk()

@@ -11,6 +11,7 @@ never sessions: not resumable, not listed, no config validation. See
 """
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -25,6 +26,7 @@ from .meta import SessionMeta
 from .scope import RecordedScope
 from .storage import Recording, Storage
 from .wakeup import WakeupFacet
+from .workspace import Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +50,7 @@ def _qualname(cls: type) -> str:
 
 
 class SessionConfigMismatchError(Exception):
-    """Raised when resuming a session with a different Context class or
-    workspace."""
+    """Raised when resuming a session with a different Context class."""
 
 
 class Session:
@@ -121,10 +122,6 @@ class Session:
     def usage(self) -> Usage | None:
         return self._meta.usage
 
-    @property
-    def workspace_root(self) -> str | None:
-        return self._meta.workspace_root
-
     async def flush(self) -> None:
         """Save everything the session has recorded so far. Agent.run()
         flushes after each step; call this after adding messages outside a
@@ -150,7 +147,7 @@ class SessionManager:
     only to change policy:
 
         manager = SessionManager(base_dir=Path("/var/lib/app/sessions"))
-        agent = Agent(llm, tools, workspace_root=root, session_manager=manager)
+        agent = Agent(llm, tools, session_manager=manager)
 
     base_dir is where FileStorage keeps session folders. Pass storage
     instead to keep sessions elsewhere, such as PostgresStorage.
@@ -180,9 +177,9 @@ class SessionManager:
         model: str,
         backend: str,
         behavior_prompt: str | None = None,
-        workspace_root: str | None = None,
         context_sources: list[ContextSource] | None = None,
         context_cls: type[Context] = Context,
+        workspace: Callable[[str], Workspace] | None = None,
     ) -> Session:
         """Start a new session and save it.
 
@@ -192,6 +189,9 @@ class SessionManager:
         gathering. Sources are runtime wiring, not persisted state; the
         Context class is persisted, because resuming under a different
         projection silently changes what the model sees.
+
+        workspace gives the session its Workspace from its id; without it
+        the session has no files and no shell.
         """
         now = datetime.now(tz=timezone.utc)
         meta = SessionMeta(
@@ -201,14 +201,13 @@ class SessionManager:
             created_at=now,
             updated_at=now,
             context_cls=_qualname(context_cls),
-            workspace_root=workspace_root,
         )
 
         scope = self._root_scope(meta.session_id)
         context = scope.new_context(
             behavior_prompt=behavior_prompt,
             context_sources=context_sources,
-            workspace_root=Path(workspace_root) if workspace_root else None,
+            workspace=workspace(meta.session_id) if workspace else None,
             context_cls=context_cls,
         )
 
@@ -227,6 +226,7 @@ class SessionManager:
         behavior_prompt: str | None = None,
         context_sources: list[ContextSource] | None = None,
         context_cls: type[Context] = Context,
+        workspace: Callable[[str], Workspace] | None = None,
         wakeup: WakeupFacet | None = None,
     ) -> Session:
         """Resume a saved session.
@@ -238,11 +238,10 @@ class SessionManager:
         history the caller believes is live. The model and backend are not
         checked: they are the session's own choice (Session.set_model).
 
-        context_sources are re-attached to the Context with the persisted
-        workspace_root — gathered content is regenerated, never restored
-        (SESSION sources re-gather at the resumed context's first
-        assemble()), so sessions predating workspace_root persistence
-        degrade to no gathering.
+        context_sources are re-attached to the Context: gathered content
+        is regenerated, never restored (SESSION sources re-gather at the
+        resumed context's first assemble()). workspace is as in
+        create_session().
 
         The transcript is repaired as MessageStore.resume() describes.
         wakeup becomes the view's wakeup facet; see SessionView.wakeup.
@@ -264,7 +263,7 @@ class SessionManager:
         context = scope.new_context(
             behavior_prompt=behavior_prompt,
             context_sources=context_sources,
-            workspace_root=(Path(meta.workspace_root) if meta.workspace_root else None),
+            workspace=workspace(session_id) if workspace else None,
             context_cls=context_cls,
             wakeup=wakeup,
         )
@@ -280,8 +279,8 @@ class SessionManager:
     async def read_meta(self, session_id: str) -> SessionMeta:
         """Read a session's metadata without loading its messages.
 
-        The cheap peek for hosts that need e.g. the workspace root or
-        model before deciding how to resume a session. Raises
+        The cheap peek for hosts that need e.g. the model before deciding
+        how to resume a session. Raises
         SessionNotFoundError if the session doesn't exist.
         """
         return await self._storage.read_session(session_id)

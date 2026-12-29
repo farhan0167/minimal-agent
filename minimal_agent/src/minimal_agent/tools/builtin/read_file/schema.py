@@ -8,7 +8,9 @@ from pydantic import BaseModel, Field, field_validator
 class ReadFileInput(BaseModel):
     """Read the contents of a file, with optional line offset and limit."""
 
-    file_path: str = Field(..., description="Absolute path to the file to read.")
+    file_path: str = Field(
+        ..., description="Path to the file, relative to the root of your files."
+    )
     offset: Optional[int] = Field(
         None,
         ge=0,

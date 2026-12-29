@@ -34,7 +34,6 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
 
@@ -57,6 +56,7 @@ from .storage import Recording
 if TYPE_CHECKING:
     from .context import Context
     from .wakeup import WakeupFacet
+    from .workspace import Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ class Scope(Protocol):
         *,
         behavior_prompt: str | None = None,
         context_sources: list[ContextSource] | None = None,
-        workspace_root: Path | None = None,
+        workspace: "Workspace | None" = None,
         context_cls: type["Context"] | None = None,
     ) -> "Context": ...
 
@@ -177,7 +177,7 @@ class NullScope:
         *,
         behavior_prompt: str | None = None,
         context_sources: list[ContextSource] | None = None,
-        workspace_root: Path | None = None,
+        workspace: "Workspace | None" = None,
         context_cls: type["Context"] | None = None,
     ) -> "Context":
         from .context import Context
@@ -191,8 +191,8 @@ class NullScope:
             behavior_prompt=behavior_prompt,
             scope=self,
             context_sources=context_sources,
-            workspace_root=workspace_root,
-            session=SessionView(scope=self, workspace_root=workspace_root),
+            workspace=workspace,
+            session=SessionView(scope=self, workspace=workspace),
         )
 
     @contextmanager
@@ -256,7 +256,7 @@ class RecordedScope:
         *,
         behavior_prompt: str | None = None,
         context_sources: list[ContextSource] | None = None,
-        workspace_root: Path | None = None,
+        workspace: "Workspace | None" = None,
         context_cls: type["Context"] | None = None,
         wakeup: "WakeupFacet | None" = None,
     ) -> "Context":
@@ -272,11 +272,11 @@ class RecordedScope:
             behavior_prompt=behavior_prompt,
             scope=self,
             context_sources=context_sources,
-            workspace_root=workspace_root,
+            workspace=workspace,
             session=SessionView(
                 scope=self,
                 session_id=self.recording.session_id,
-                workspace_root=workspace_root,
+                workspace=workspace,
                 state_dir=self.recording.state_dir(),
                 wakeup=wakeup,
             ),

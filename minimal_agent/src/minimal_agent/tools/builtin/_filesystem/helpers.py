@@ -1,7 +1,13 @@
 """Shared filesystem helpers for builtin tools."""
 
-import os
-from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ....files import PathOutsideFiles
+from ...results import ValidationErr
+
+if TYPE_CHECKING:
+    from ....files import FileInfo
+    from ...context import ToolContext
 
 MAX_FILE_SIZE_BYTES = 256 * 1024  # 256 KB — same ceiling as Claude Code
 DEFAULT_TRUNCATE_CHARS = 30_000
@@ -28,32 +34,34 @@ def truncate_text(
     )
 
 
-def sort_by_mtime(file_paths: list[str], limit: int | None = None) -> list[str]:
-    """Sort file paths by modification time (most recent first).
-
-    When *limit* is given, only the first *limit* results are returned.
-    """
-    with_mtime: list[tuple[str, float]] = []
-    for fp in file_paths:
-        try:
-            mtime = os.path.getmtime(fp)
-        except OSError:
-            mtime = 0.0
-        with_mtime.append((fp, mtime))
-
-    with_mtime.sort(key=lambda x: (-x[1], x[0]))
-    sorted_paths = [fp for fp, _ in with_mtime]
-    return sorted_paths[:limit] if limit is not None else sorted_paths
+NO_FILES = "This session has no files."
 
 
-def is_path_within(path: Path, root: Path) -> bool:
-    """True if `path` is equal to or a descendant of `root`.
-
-    Both paths are resolved before comparison so that `../` segments
-    cannot escape the root while appearing contained as a string prefix.
-    """
+async def file_info(ctx: "ToolContext", path: str) -> "FileInfo | None | ValidationErr":
+    """The file at path in the session's files, or None when there is none.
+    ValidationErr when the session has no files or path leads outside
+    them."""
+    files = ctx.session.files
+    if files is None:
+        return ValidationErr(NO_FILES)
     try:
-        path.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
+        return await files.info(path)
+    except PathOutsideFiles as e:
+        return ValidationErr(str(e))
+
+
+def check_read_first(ctx: "ToolContext", info: "FileInfo") -> ValidationErr | None:
+    """ValidationErr unless the session read or wrote this version of the
+    file last."""
+    seen = ctx.session.workspace.file_versions.get(info.path)
+    if seen is None:
+        return ValidationErr(
+            "File has not been read yet. "
+            "Use read_file first to see its current contents."
+        )
+    if seen != info.version:
+        return ValidationErr(
+            "File has been modified since it was last read. "
+            "Use read_file again to see the current contents."
+        )
+    return None

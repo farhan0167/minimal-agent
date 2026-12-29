@@ -26,7 +26,7 @@ class BaseTool(Generic[InputModel, Out], ABC):
     Subclasses declare the input schema, implement `invoke`, and optionally
     override hooks for permissions, validation, rendering, and read-only
     gating. A tool is instantiated once at agent startup — dependencies
-    (HTTP clients, DB connections, workspace roots) are injected via
+    (HTTP clients, DB connections) are injected via
     `__init__` and live on `self`.
     """
 
@@ -59,7 +59,7 @@ class BaseTool(Generic[InputModel, Out], ABC):
         """Semantic validation beyond what Pydantic expresses.
 
         Called by the dispatcher before `invoke`. Override for preconditions
-        like "path must be inside workspace root" or "URL must be on the
+        like "path must be inside the files" or "URL must be on the
         allowlist". Default: always valid.
         """
         return ValidationOk()

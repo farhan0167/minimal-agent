@@ -232,14 +232,15 @@ class SessionClient:
         )
 
     async def delete(self, session_id: str) -> None:
-        """Delete the session's transcript and everything queued for it.
-        Raises SessionBusyError while its agent is running: stop() it and
-        wait for run.ended first."""
+        """Delete the session's transcript and everything queued for it, and
+        close its shell, which stops its jobs. Raises SessionBusyError while
+        its agent is running: stop() it and wait for run.ended first."""
         agent = await find_owner(self.agents, session_id)
         if await self.inbox.is_running(session_id):
             raise SessionBusyError(f"session {session_id} is running")
         await self.inbox.delete_session(session_id)
         await agent.session_manager.delete_session(session_id)
+        await agent.close_workspace(session_id)
 
     async def watch(
         self, session_id: str, *, after: int = 0

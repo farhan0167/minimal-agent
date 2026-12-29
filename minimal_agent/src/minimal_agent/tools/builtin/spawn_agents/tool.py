@@ -30,7 +30,8 @@ class SpawnAgents(BaseTool[SpawnAgentsInput, str]):
     """Spawn concurrent sub-agents, each with its own context and tool set.
 
     Sub-agents run on the calling run's LLM (ToolContext.llm), so they follow
-    the model picked for the session; `llm` is for a bare ToolContext.
+    the model picked for the session; `llm` is for a bare ToolContext. They
+    share the session's files and shell.
     """
 
     name = "spawn_agents"
@@ -41,11 +42,9 @@ class SpawnAgents(BaseTool[SpawnAgentsInput, str]):
         *,
         llm: LLM,
         available_tools: dict[str, BaseTool],
-        workspace_root: Path,
     ) -> None:
         self._llm = llm
         self._available_tools = available_tools
-        self._workspace_root = workspace_root
 
     async def invoke(self, args: SpawnAgentsInput, ctx: ToolContext) -> str:
         tasks = [self._run_sub_agent(spec, ctx) for spec in args.agents]
@@ -88,7 +87,7 @@ class SpawnAgents(BaseTool[SpawnAgentsInput, str]):
             context = scope.new_context(
                 behavior_prompt=agent.behavior_prompt,
                 context_sources=agent.context_sources,
-                workspace_root=self._workspace_root,
+                workspace=ctx.session.workspace,
                 context_cls=agent.context_cls,
             )
             context.add(Message(role=Role.USER, content=spec.task))

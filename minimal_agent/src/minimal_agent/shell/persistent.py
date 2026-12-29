@@ -12,20 +12,9 @@ import signal
 import tempfile
 import time
 import uuid
-from dataclasses import dataclass
 from pathlib import Path
 
-
-@dataclass
-class ShellResult:
-    stdout: str = ""
-    stderr: str = ""
-    exit_code: int = 0
-    cwd: str = ""
-    interrupted: bool = False
-    stdout_lines: int = 0
-    stderr_lines: int = 0
-
+from .shell import ShellResult
 
 _POLL_INTERVAL_S = 0.01  # 10 ms
 
@@ -69,6 +58,10 @@ class PersistentShell:
     @property
     def is_alive(self) -> bool:
         return self._process is not None and self._process.returncode is None
+
+    @property
+    def has_exited(self) -> bool:
+        return self._process is not None and self._process.returncode is not None
 
     async def close(self) -> None:
         if self._process and self._process.returncode is None:

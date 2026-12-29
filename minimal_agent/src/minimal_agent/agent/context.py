@@ -13,7 +13,6 @@ real conversation.
 """
 
 import logging
-from pathlib import Path
 
 from ..context_sources import (
     ContextSource,
@@ -34,6 +33,7 @@ from ..llm.types import Message, Role, TextPart
 from .message_store import MessageStore
 from .scope import NullScope, Scope
 from .view import SessionView
+from .workspace import Workspace
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,7 @@ class Context:
         behavior_prompt: str | None = None,
         scope: Scope | None = None,
         context_sources: list[ContextSource] | None = None,
-        workspace_root: Path | None = None,
+        workspace: Workspace | None = None,
         session: SessionView | None = None,
     ) -> None:
         # The scope supplies both storage and the event seam. A bare
@@ -115,7 +115,6 @@ class Context:
         self._scope: Scope = scope if scope is not None else NullScope()
         self._store = self._scope.store
         self._behavior_prompt = behavior_prompt
-        self._workspace_root = workspace_root
         # The inside view of this session, handed to every tool call and
         # every gather. Normally minted by Scope.new_context(), which knows
         # the session id and state dir; a bare Context() builds the degraded
@@ -123,7 +122,7 @@ class Context:
         self._session = (
             session
             if session is not None
-            else SessionView(scope=self._scope, workspace_root=workspace_root)
+            else SessionView(scope=self._scope, workspace=workspace)
         )
         sources = list(context_sources) if context_sources else []
         self._session_sources = [

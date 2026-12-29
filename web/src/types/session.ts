@@ -6,7 +6,6 @@ export interface Usage {
 
 export interface Session {
   session_id: string;
-  workspace_root: string | null;
   /** Registered agent name; null if the sidecar is missing. */
   agent: string | null;
   model: string;

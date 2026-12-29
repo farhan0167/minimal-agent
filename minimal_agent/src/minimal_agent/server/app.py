@@ -3,7 +3,7 @@ with a bundled web UI.
 
     from minimal_agent import Agent, App
 
-    agent = Agent(llm=..., tools=[...], workspace_root=Path.cwd())
+    agent = Agent(llm=..., tools=[...])
     app = App(agents=agent)
 
     if __name__ == "__main__":

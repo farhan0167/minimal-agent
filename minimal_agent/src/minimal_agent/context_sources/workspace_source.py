@@ -16,11 +16,13 @@ if TYPE_CHECKING:
 
 
 class WorkspaceSource:
-    """The <workspace> block — static facts about where the agent acts.
+    """The <workspace> block — static facts about where the agent acts:
+    its shell's working directory and its files.
 
     Attached unconditionally by the Agent (every identity gets one), so
-    the model always knows where it is acting. SESSION-placed: gathered
-    once at the context's first assemble(), a snapshot by design.
+    the model always knows where it is acting. Gives nothing to a session
+    with no files and no shell. SESSION-placed: gathered once at the
+    context's first assemble(), a snapshot by design.
     """
 
     placement = Placement.SESSION
@@ -28,13 +30,19 @@ class WorkspaceSource:
     name = "workspace"
 
     async def gather(self, session: "SessionView") -> str | None:
-        workspace_root = session.workspace_root
-        if workspace_root is None:
+        files, shell = session.files, session.shell
+        if files is None and shell is None:
             return None
-        is_git = (workspace_root / ".git").is_dir()
-        return (
-            f"Working directory: {workspace_root}\n"
-            f"Platform: {platform.system().lower()}\n"
-            f"Date: {datetime.date.today().isoformat()}\n"
-            f"Is git repo: {'yes' if is_git else 'no'}"
-        )
+        lines = []
+        if shell is not None:
+            lines.append(f"Working directory: {shell.root}")
+            lines.append(f"Platform: {platform.system().lower()}")
+        if files is not None:
+            lines.append(
+                "File paths: relative to the root of your files, such as notes/todo.md"
+            )
+        lines.append(f"Date: {datetime.date.today().isoformat()}")
+        if files is not None:
+            is_git = await files.info(".git/HEAD") is not None
+            lines.append(f"Is git repo: {'yes' if is_git else 'no'}")
+        return "\n".join(lines)

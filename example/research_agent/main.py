@@ -17,7 +17,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from minimal_agent import LLM, Agent, App
+from minimal_agent import LLM, Agent, App, LocalFiles
 from minimal_agent.llm import ReasoningConfig
 from minimal_agent.tools.builtin import (
     Glob,
@@ -50,26 +50,20 @@ llm = LLM(
     reasoning_config=reasoning,
 )
 
-
-# One dict, shared by all three file tools: read_file records what it has
-# read here, and edit_file/write_file consult it for the read-before-edit
-# guard. Separate dicts would mean reads never satisfy the guard and
-# edit_file rejects every call with "File has not been read yet".
-read_timestamps: dict[str, float] = {}
-
+# The research agent reads and saves files in this folder, and has no shell.
 agent = Agent(
     llm=llm,
     tools=[
-        ReadFile(workspace_root=workspace, read_timestamps=read_timestamps),
-        Grep(workspace_root=workspace),
-        Glob(workspace_root=workspace),
+        ReadFile(),
+        Grep(),
+        Glob(),
         WebSearch(),
         WebExtract(),
-        EditFile(workspace_root=workspace, read_timestamps=read_timestamps),
-        WriteFile(workspace_root=workspace, read_timestamps=read_timestamps),
+        EditFile(),
+        WriteFile(),
     ],
     prompt=behavior,
-    workspace_root=workspace,
+    files=LocalFiles(workspace),
 )
 app = App(agents=agent)
 
