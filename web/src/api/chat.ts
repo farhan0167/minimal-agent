@@ -81,6 +81,13 @@ export async function stopSession(sessionId: string): Promise<void> {
   await apiFetch(`/sessions/${sessionId}/stop`, { method: "POST" });
 }
 
+/** Summarize the older part of the conversation, so the agent works from
+ *  the summary instead. It runs once the current run ends; the result comes
+ *  on watchSession() as compaction.started and compaction.done. */
+export async function compactSession(sessionId: string): Promise<void> {
+  await apiFetch(`/sessions/${sessionId}/compact`, { method: "POST" });
+}
+
 /** Take back a queued message, or a wait for an event, before the agent
  *  sees it. */
 export async function cancelItem(sessionId: string, itemId: string): Promise<void> {
