@@ -29,8 +29,10 @@ from ..events import (
     SourceFailed,
     hash_messages,
 )
-from ..llm.types import Message, Role, TextPart
+from ..llm.llm import LLM
+from ..llm.types import Message, Role, TextPart, Usage
 from .message_store import MessageStore
+from .meta import LastCall
 from .scope import NullScope, Scope
 from .view import SessionView
 from .workspace import Workspace
@@ -240,8 +242,11 @@ class Context:
             preamble=SNAPSHOT_PREAMBLE,
         )
 
-    async def assemble(self) -> list[Message]:
+    async def assemble(self, *, llm: LLM | None = None) -> list[Message]:
         """The full input for one LLM call.
+
+        llm is the run's LLM, for a subclass that calls a model while
+        assembling, such as CompactingContext. This class ignores it.
 
         Ensures the SESSION snapshot exists (a no-op after the first
         call), then get_messages() plus injected live content, per the
@@ -309,6 +314,22 @@ class Context:
 
         self._emit_call_request(msgs, projected, injected_run, injected_call)
         return msgs
+
+    def record_usage(self, usage: Usage | None) -> None:
+        """Called by Agent.run() after each LLM call with its usage, None
+        when the backend reported none. This class ignores it."""
+
+    def restore_last_call(self, last_call: LastCall) -> None:
+        """Called by SessionManager.load_session() with the main agent's
+        latest call, as the session saved it, so a resumed context knows how
+        big its last prompt was. This class ignores it."""
+
+    async def on_overflow(self, llm: LLM) -> bool:
+        """Called by Agent.run() when the backend refuses a call because the
+        input is too long. Return True after making project() return less,
+        to have the call tried once more; this class returns False, and the
+        error ends the run."""
+        return False
 
     def _emit_call_request(
         self,

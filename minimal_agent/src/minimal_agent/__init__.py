@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from .agent import (
     Agent,
+    CompactingContext,
     Context,
     Scope,
     Session,
@@ -74,6 +75,7 @@ __all__ = [
     "App",
     "Backend",
     "BaseTool",
+    "CompactingContext",
     "Context",
     "LocalFiles",
     "LocalShell",

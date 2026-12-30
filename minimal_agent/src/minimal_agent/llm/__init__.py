@@ -1,7 +1,16 @@
-from .llm import LLM, StreamAccumulator, ToolChoice, accumulate_tool_calls
+from .llm import (
+    DEFAULT_CONTEXT_WINDOW,
+    LLM,
+    ContextLengthExceeded,
+    StreamAccumulator,
+    ToolChoice,
+    accumulate_tool_calls,
+)
 from .registry import BackendUnavailableError, LLMRegistry
 from .types import (
     AudioPart,
+    Compaction,
+    CompactionReason,
     ContentPart,
     FileData,
     FilePart,
@@ -25,6 +34,10 @@ __all__ = [
     "LLM",
     "LLMRegistry",
     "BackendUnavailableError",
+    "Compaction",
+    "CompactionReason",
+    "ContextLengthExceeded",
+    "DEFAULT_CONTEXT_WINDOW",
     "Message",
     "ReasoningConfig",
     "Role",

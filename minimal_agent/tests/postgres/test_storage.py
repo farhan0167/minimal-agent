@@ -13,6 +13,7 @@ from minimal_agent.agent import (
     Log,
     SessionNotFoundError,
 )
+from minimal_agent.agent.meta import LastCall
 from minimal_agent.postgres import PostgresStorage
 from minimal_agent.postgres import storage as storage_module
 
@@ -41,6 +42,14 @@ async def test_a_saved_session_reads_back(storage):
     storage.save_session(saved)
 
     assert await storage.read_session("s1") == saved
+
+
+async def test_the_last_call_reads_back(storage):
+    saved = meta("s1")
+    saved.last_call = LastCall(prompt_tokens=98_300, store_len=212)
+    storage.save_session(saved)
+
+    assert (await storage.read_session("s1")).last_call == saved.last_call
 
 
 async def test_reading_an_unknown_session_raises(storage):

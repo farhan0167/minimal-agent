@@ -22,7 +22,7 @@ from ..llm.types import Message, Usage
 from .context import Context
 from .file_storage import DEFAULT_SESSIONS_DIR, FileStorage
 from .message_store import MessageStore
-from .meta import SessionMeta
+from .meta import LastCall, SessionMeta
 from .scope import RecordedScope
 from .storage import Recording, Storage
 from .wakeup import WakeupFacet
@@ -74,6 +74,7 @@ class Session:
         self._context = context
         self._storage = storage
         self._scope = scope
+        scope.subscribe_calls(self._on_call)
         scope.totals.subscribe(self._on_usage)
 
     @property
@@ -127,6 +128,11 @@ class Session:
         flushes after each step; call this after adding messages outside a
         run. Does nothing on FileStorage, which saves as it goes."""
         await self._storage.flush()
+
+    def _on_call(self, last_call: LastCall) -> None:
+        """Root-scope call listener: keep the main agent's latest call. Saved
+        by _on_usage, which the same call.response triggers right after."""
+        self._meta.last_call = last_call
 
     def _on_usage(self, total: Usage) -> None:
         """Root-totals listener: mirror the running total into the metadata."""
@@ -267,6 +273,8 @@ class SessionManager:
             context_cls=context_cls,
             wakeup=wakeup,
         )
+        if meta.last_call is not None:
+            context.restore_last_call(meta.last_call)
         scope.events.emit(
             SessionLoaded(
                 message_count=len(store),
