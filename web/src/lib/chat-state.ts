@@ -55,6 +55,11 @@ export interface Approval {
   allowed: boolean | null;
 }
 
+/** A compaction asked for with POST /compact: "queued" until the server
+ *  starts it (after the current run), then "running". "skipped" when there
+ *  was nothing old enough to summarize, until the next run or request. */
+export type Compacting = "queued" | "running" | "skipped" | null;
+
 export interface ChatState {
   /** The saved transcript, in the server's order. */
   messages: Message[];
@@ -63,6 +68,7 @@ export interface ChatState {
   waits: EventWait[];
   approvals: Approval[];
   running: boolean;
+  compacting: Compacting;
   draft: Draft;
   /** Why the last run or send failed, until the next run starts. */
   error: string | null;
@@ -71,6 +77,7 @@ export interface ChatState {
 export type ChatAction =
   | { type: "loaded"; state: SessionState }
   | { type: "event"; event: SessionEvent }
+  | { type: "compact_requested" }
   | { type: "send_failed"; error: string }
   | { type: "approval_decided"; toolCallId: string; allowed: boolean }
   | { type: "approval_failed"; toolCallId: string; error: string };
@@ -84,6 +91,7 @@ export const INITIAL_CHAT_STATE: ChatState = {
   waits: [],
   approvals: [],
   running: false,
+  compacting: null,
   draft: EMPTY_DRAFT,
   error: null,
 };
@@ -133,7 +141,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           ),
         ],
         running: action.state.running,
+        compacting: action.state.pending.some((item) => item.kind === "compact")
+          ? "queued"
+          : null,
         draft: EMPTY_DRAFT,
+        error: null,
+      };
+    case "compact_requested":
+      return {
+        ...state,
+        compacting: state.compacting === "running" ? "running" : "queued",
         error: null,
       };
     case "send_failed":
@@ -159,6 +176,12 @@ function applyEvent(state: ChatState, event: SessionEvent): ChatState {
     case "item.queued": {
       const { item_id, kind, content, run_at, slot, decision } = event.data;
       const { event: eventName, event_key: key } = event.data;
+      if (kind === "compact") {
+        return {
+          ...state,
+          compacting: state.compacting === "running" ? "running" : "queued",
+        };
+      }
       if (decision) {
         return {
           ...state,
@@ -206,6 +229,7 @@ function applyEvent(state: ChatState, event: SessionEvent): ChatState {
         queue: without(state.queue, event.data.item_ids),
         wakeup: unlessGone(state.wakeup, event.data.item_ids),
         waits: without(state.waits, event.data.item_ids),
+        compacting: null,
         error: event.data.error,
       };
     case "item.delivered":
@@ -227,8 +251,25 @@ function applyEvent(state: ChatState, event: SessionEvent): ChatState {
         ],
       };
     }
+    case "compaction.started":
+      return { ...state, compacting: "running" };
+    case "compaction.done": {
+      const { message, skipped, error } = event.data;
+      return {
+        ...state,
+        compacting: skipped ? "skipped" : null,
+        messages: message ? [...state.messages, message] : state.messages,
+        error: error ? `Couldn't compact the conversation: ${error}` : state.error,
+      };
+    }
     case "run.started":
-      return { ...state, running: true, draft: EMPTY_DRAFT, error: null };
+      return {
+        ...state,
+        running: true,
+        compacting: state.compacting === "skipped" ? null : state.compacting,
+        draft: EMPTY_DRAFT,
+        error: null,
+      };
     case "reasoning":
       return {
         ...state,

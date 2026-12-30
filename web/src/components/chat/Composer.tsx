@@ -3,9 +3,15 @@ import {
   ComposerPrimitive,
   QueueItemPrimitive,
 } from "@assistant-ui/react";
-import { ArrowUpIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
+import {
+  ArrowUpIcon,
+  FoldVerticalIcon,
+  PaperclipIcon,
+  SquareIcon,
+  XIcon,
+} from "lucide-react";
 import type { ModelChoice, ReasoningState } from "../../hooks/use-chat-runtime";
-import type { EventWait, Wakeup } from "../../lib/chat-state";
+import type { Compacting, EventWait, Wakeup } from "../../lib/chat-state";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
 import { AttachmentImage } from "./AttachmentImage";
@@ -95,6 +101,23 @@ function WaitingForEvent({
   );
 }
 
+const COMPACTING_TEXT: Record<Exclude<Compacting, null>, string> = {
+  queued: "Compacting once the agent finishes this run",
+  running: "Compacting the conversation…",
+  skipped: "Nothing to compact yet: the conversation since the last summary is still short",
+};
+
+/** A compaction asked for with the Compact button: waiting for the current
+ *  run to end, running, or skipped. The summary shows in the thread when
+ *  done. */
+function CompactingStatus({
+  compacting,
+}: {
+  compacting: Exclude<Compacting, null>;
+}) {
+  return <Text variant="caption">{COMPACTING_TEXT[compacting]}</Text>;
+}
+
 function formatWakeTime(iso: string): string {
   const at = new Date(iso);
   const today = at.toDateString() === new Date().toDateString();
@@ -115,6 +138,9 @@ interface ComposerProps {
   onCancelWakeup: () => void;
   waits: EventWait[];
   onCancelWait: (itemId: string) => void;
+  compacting: Compacting;
+  /** null when the agent's sessions don't compact: no Compact button. */
+  onCompact: (() => void) | null;
 }
 
 /**
@@ -122,8 +148,9 @@ interface ComposerProps {
  *
  * Built on ComposerPrimitive (form submission, Enter-to-send, focus
  * management, paste-to-attach all come from the primitive); this file owns
- * only the layout: wake-up, waits and queued messages → attachments strip →
- * input → attach + reasoning and model controls / stop + send. Sending works
+ * only the layout: wake-up, waits, a compaction and queued messages →
+ * attachments strip → input → attach + compact + reasoning and model
+ * controls / stop + send. Sending works
  * mid-run too: the message queues and the agent sees it at its next step.
  * The frame's look is `.chat-composer` in index.css.
  */
@@ -137,6 +164,8 @@ export function Composer({
   onCancelWakeup,
   waits,
   onCancelWait,
+  compacting,
+  onCompact,
 }: ComposerProps) {
   return (
     <ComposerPrimitive.Root className="chat-composer flex flex-col">
@@ -149,6 +178,7 @@ export function Composer({
             onCancel={() => onCancelWait(wait.id)}
           />
         ))}
+        {compacting && <CompactingStatus compacting={compacting} />}
         <ComposerPrimitive.Queue>{() => <QueuedMessage />}</ComposerPrimitive.Queue>
       </div>
       {/* align-items:end so mixed-height items (image thumbnails vs. file
@@ -171,6 +201,17 @@ export function Composer({
             <PaperclipIcon className="w-4 h-4" />
           </Button>
         </ComposerPrimitive.AddAttachment>
+        {onCompact && (
+          <Button
+            variant="icon"
+            aria-label="Compact the conversation"
+            title="Compact: summarize the conversation so far"
+            disabled={compacting === "queued" || compacting === "running"}
+            onClick={onCompact}
+          >
+            <FoldVerticalIcon className="w-4 h-4" />
+          </Button>
+        )}
         <div className="ml-2">
           <ReasoningControls value={reasoning} onChange={onReasoningChange} />
         </div>

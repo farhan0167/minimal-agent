@@ -21,7 +21,7 @@ from enum import StrEnum
 from typing import ClassVar, Protocol, Union
 from uuid import uuid4
 
-from .llm.types import Message
+from .llm.types import CompactionReason, Message
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,8 @@ class EventType(StrEnum):
     RUN_END = "run.end"
     CALL_REQUEST = "call.request"
     CALL_RESPONSE = "call.response"
+    CALL_FAILED = "call.failed"
+    CONTEXT_COMPACTED = "context.compacted"
     TOOL_START = "tool.start"
     TOOL_END = "tool.end"
     SOURCE_FAILED = "source.failed"
@@ -47,6 +49,10 @@ class RunEndStatus(StrEnum):
     STOPPED = "stopped"  # the host set run()'s stop event
     SUSPENDED = "suspended"  # a tool set run()'s suspend event to pause the session
     ERROR = "error"  # an exception escaped the loop
+
+
+class CallError(StrEnum):
+    CONTEXT_LENGTH = "context_length"  # the input is longer than the model takes
 
 
 class AgentEndStatus(StrEnum):
@@ -149,6 +155,28 @@ class CallResponse:
 
 
 @dataclass(frozen=True)
+class CallFailed:
+    """The backend refused a call. Emitted only for an error the loop
+    recovers from, before it tries the call again."""
+
+    type: ClassVar[EventType] = EventType.CALL_FAILED
+    error: CallError
+
+
+@dataclass(frozen=True)
+class ContextCompacted:
+    """A summary of the store's messages before `through` was appended at
+    `summary_index`. The summary call is recorded in the child scope whose
+    agent.spawn (spawned_by "compaction") comes just before this event."""
+
+    type: ClassVar[EventType] = EventType.CONTEXT_COMPACTED
+    through: int
+    summary_index: int
+    tokens_before: int
+    reason: CompactionReason
+
+
+@dataclass(frozen=True)
 class ToolStart:
     type: ClassVar[EventType] = EventType.TOOL_START
     tool_call_id: str
@@ -208,6 +236,8 @@ Event = Union[
     RunEnd,
     CallRequest,
     CallResponse,
+    CallFailed,
+    ContextCompacted,
     ToolStart,
     ToolEnd,
     SourceFailed,
@@ -235,6 +265,7 @@ class Sink(Protocol):
 _CALL_SCOPED = {
     EventType.CALL_REQUEST,
     EventType.CALL_RESPONSE,
+    EventType.CALL_FAILED,
     EventType.TOOL_START,
     EventType.TOOL_END,
     EventType.AGENT_SPAWN,

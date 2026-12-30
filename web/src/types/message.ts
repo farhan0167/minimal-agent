@@ -20,6 +20,19 @@ export interface ImageContentPart {
 
 export type ContentPart = TextContentPart | ImageContentPart;
 
+/** Why a session was compacted: its last prompt reached the agent's
+ *  threshold, a call was too long for the model, or a person asked. */
+export type CompactionReason = "threshold" | "overflow" | "manual";
+
+/** Set on a summary: the messages before `through` were compacted into it,
+ *  and the agent now works from it in their place. */
+export interface Compaction {
+  through: number;
+  /** How big the prompt was, in tokens, when the session was compacted. */
+  tokens_before: number;
+  reason: CompactionReason;
+}
+
 export interface Message {
   role: "system" | "user" | "assistant" | "tool";
   content: string | ContentPart[] | null;
@@ -27,6 +40,7 @@ export interface Message {
   tool_calls?: ToolCall[] | null;
   /** Provider "thinking" trace, when the agent was configured for reasoning. */
   reasoning?: string | null;
+  compaction?: Compaction | null;
 }
 
 /**
@@ -43,7 +57,12 @@ export interface ToolCallDelta {
   arguments?: string;
 }
 
-export type InboxKind = "user" | "reminder" | "notification" | "approval";
+export type InboxKind =
+  | "user"
+  | "reminder"
+  | "notification"
+  | "approval"
+  | "compact";
 
 /** Marks an item a session keeps one of: "sleep" is the agent's wake-up. */
 export type WakeupSlot = "sleep";
@@ -134,4 +153,15 @@ export type SessionEvent =
    */
   | EventOf<"user_parts", { message: Message }>
   | EventOf<"approval.requested", AwaitingApproval>
+  /** A compaction asked for with POST /compact has begun. */
+  | EventOf<"compaction.started", Record<string, never>>
+  /**
+   * A compaction ended: `message` is the summary now in the transcript, or
+   * it was `skipped` (nothing old enough), or it failed with `error`. One
+   * the agent did by itself at its threshold comes without a started event.
+   */
+  | EventOf<
+      "compaction.done",
+      { message?: Message; skipped?: true; error?: string }
+    >
   | EventOf<"run.ended", { status: RunEndStatus; usage: Usage; error?: string }>;

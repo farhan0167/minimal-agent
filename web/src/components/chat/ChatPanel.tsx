@@ -37,6 +37,7 @@ export function ChatPanel({ sessionId, agent, onModelSent }: ChatPanelProps) {
     choice: ModelChoice;
   } | null>(null);
   const [backends, setBackends] = useState<string[]>([]);
+  const [compacts, setCompacts] = useState(false);
   const model = picked?.sessionId === sessionId ? picked.choice : null;
   const modelRef = useRef<ModelChoice | null>(null);
   useEffect(() => {
@@ -53,6 +54,8 @@ export function ChatPanel({ sessionId, agent, onModelSent }: ChatPanelProps) {
         choice: { backend: session.backend, model: session.model },
       });
       setBackends(config.backends);
+      const name = session.agent ?? config.default_agent;
+      setCompacts(config.agents.some((a) => a.name === name && a.compacts));
     });
     return () => {
       current = false;
@@ -66,8 +69,17 @@ export function ChatPanel({ sessionId, agent, onModelSent }: ChatPanelProps) {
     [],
   );
 
-  const { runtime, isLoaded, wakeup, cancelWakeup, waits, cancelWait, decide } =
-    useChatRuntime(sessionId, reasoningRef, modelRef, onModelSent);
+  const {
+    runtime,
+    isLoaded,
+    wakeup,
+    cancelWakeup,
+    waits,
+    cancelWait,
+    decide,
+    compacting,
+    compact,
+  } = useChatRuntime(sessionId, reasoningRef, modelRef, onModelSent);
   // Names only grow: a tool taken away (an MCP server removed in Settings)
   // keeps its card for the calls already in the transcript.
   const [toolNames, setToolNames] = useState<string[]>([]);
@@ -110,6 +122,8 @@ export function ChatPanel({ sessionId, agent, onModelSent }: ChatPanelProps) {
             onCancelWakeup={cancelWakeup}
             waits={waits}
             onCancelWait={cancelWait}
+            compacting={compacting}
+            onCompact={compacts ? compact : null}
           />
         </div>
       </DecideApprovalContext.Provider>

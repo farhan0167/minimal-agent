@@ -11,11 +11,21 @@ export interface ApprovalMessage {
   text: string;
 }
 
+/** A summary the earlier messages were compacted into. `text` is the
+ *  summary itself, without its tags and opening line. */
+export interface CompactionMessage {
+  kind: "compaction";
+  tokensBefore: number;
+  text: string;
+}
+
 /** A user-role message the server wrote, not a person: a reminder, a
- *  notification, or the outcome of an approval. `text` is without the tags. */
+ *  notification, the outcome of an approval, or a summary. `text` is
+ *  without the tags. */
 export type HarnessMessage =
   | { kind: "reminder" | "notification"; text: string }
-  | ApprovalMessage;
+  | ApprovalMessage
+  | CompactionMessage;
 
 export type HarnessKind = HarnessMessage["kind"];
 
@@ -23,6 +33,7 @@ const TAGGED = /^<(reminder|notification)>\n?([\s\S]*?)\n?<\/\1>$/;
 const APPROVAL = /^<approval tool_call_id="([^"]+)">\n?([\s\S]*?)\n?<\/approval>$/;
 const APPROVED = /^The user approved "([\s\S]*?)"\.(?: Result:\n([\s\S]*))?/;
 const DENIED = /^The user denied "([\s\S]*?)"\./;
+const SUMMARY = /^<conversation-summary>\n?[^\n]*\n*([\s\S]*?)\n?<\/conversation-summary>$/;
 
 /** The message as a harness message, or null if a person typed it. */
 export function readHarnessMessage(message: Message): HarnessMessage | null {
@@ -30,6 +41,13 @@ export function readHarnessMessage(message: Message): HarnessMessage | null {
   const text = Array.isArray(message.content)
     ? (message.content.find((part) => part.type === "text")?.text ?? "")
     : (message.content ?? "");
+  if (message.compaction) {
+    return {
+      kind: "compaction",
+      tokensBefore: message.compaction.tokens_before,
+      text: SUMMARY.exec(text)?.[1] ?? text,
+    };
+  }
   if (!text.startsWith("<")) return null;
 
   const tagged = TAGGED.exec(text);

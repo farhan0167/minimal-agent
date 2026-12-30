@@ -188,6 +188,20 @@ async def _to_sse(
         stopping.cancel()
 
 
+@router.post(
+    "/{session_id}/compact", status_code=202, response_model=SendMessageResponse
+)
+async def compact_route(session_id: str, client: SessionClient = Depends(get_client)):
+    """Summarize the older part of the conversation, so later calls send the
+    summary in its place. Runs once the current run ends; the result comes
+    on GET /sessions/{id}/events as compaction.started and compaction.done."""
+    try:
+        item_id = await client.compact(session_id)
+    except SessionNotFoundError as e:
+        raise _not_found() from e
+    return SendMessageResponse(item_id=item_id)
+
+
 @router.post("/{session_id}/stop", status_code=204)
 async def stop_route(session_id: str, client: SessionClient = Depends(get_client)):
     """End the current run. A reply being written is cut off; a running

@@ -9,7 +9,13 @@ from enum import StrEnum
 from typing import Any, Dict, Generic, List, Literal, Optional, Type, TypeVar, Union
 
 from openai import pydantic_function_tool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -133,6 +139,23 @@ class ToolCall(BaseModel):
     arguments: Dict[str, Any]
 
 
+class CompactionReason(StrEnum):
+    THRESHOLD = "threshold"
+    OVERFLOW = "overflow"
+    MANUAL = "manual"
+
+
+class Compaction(BaseModel):
+    """Marks a message as the summary of the store's messages before
+    `through`. See CompactingContext."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    through: int
+    tokens_before: int
+    reason: CompactionReason
+
+
 class Message(BaseModel):
     """A single chat message.
 
@@ -151,6 +174,17 @@ class Message(BaseModel):
     reasoning: Optional[str] = None
     tool_call_id: Optional[str] = None
     tool_calls: Optional[List[ToolCall]] = None
+    compaction: Optional[Compaction] = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> Dict[str, Any]:
+        """Leaves compaction out when it is None, so a message that isn't a
+        summary serializes as it did before the field existed, and the
+        hashes recorded for earlier calls still match."""
+        data = handler(self)
+        if self.compaction is None:
+            data.pop("compaction", None)
+        return data
 
 
 # Default JSON Schema for a tool that takes no arguments. OpenAI expects a

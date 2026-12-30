@@ -28,6 +28,7 @@ Escape hatch to the raw SDK client for features we haven't surfaced:
 
 import copy
 import json
+import re
 from typing import (
     Any,
     AsyncIterator,
@@ -40,7 +41,8 @@ from typing import (
     Union,
 )
 
-from openai import AsyncOpenAI
+import httpx
+from openai import AsyncOpenAI, BadRequestError
 from pydantic import BaseModel
 
 from ..config import Backend, settings
@@ -58,6 +60,90 @@ from .types import (
 )
 
 T = TypeVar("T", bound=BaseModel)
+
+
+DEFAULT_CONTEXT_WINDOW = 1_000_000
+"""What LLM.context_window() assumes for a model nothing says the window of,
+until a refusal names the real limit."""
+
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+
+_ASK_TIMEOUT = 5.0
+
+_openrouter_lengths: Dict[str, int] | None = None
+
+
+async def openrouter_context_length(model_id: str) -> int | None:
+    """The context_length OpenRouter lists for `model_id`, such as
+    "openai/gpt-4o-mini". Its list is public: it is fetched once per process,
+    with no key, and no model name is sent."""
+    global _openrouter_lengths
+    if _openrouter_lengths is None:
+        _openrouter_lengths = await _fetch_openrouter_lengths()
+    return _openrouter_lengths.get(model_id)
+
+
+async def _fetch_openrouter_lengths() -> Dict[str, int]:
+    async with httpx.AsyncClient(timeout=_ASK_TIMEOUT) as client:
+        response = await client.get(OPENROUTER_MODELS_URL)
+        response.raise_for_status()
+    lengths: Dict[str, int] = {}
+    for entry in response.json().get("data") or []:
+        length = entry.get("context_length")
+        if isinstance(length, int) and length > 0:
+            lengths[entry["id"]] = length
+    return lengths
+
+
+class ContextLengthExceeded(Exception):
+    """The backend refused the request because its input is longer than the
+    model's context window. `limit` is the window, when the refusal says it."""
+
+    def __init__(self, message: str, limit: int | None = None) -> None:
+        super().__init__(message)
+        self.limit = limit
+
+
+OVERFLOW_PHRASES = (
+    "context_length_exceeded",
+    "maximum context length",
+    "prompt is too long",
+    "context size",
+    "context window",
+)
+
+
+def is_context_overflow(error: BadRequestError) -> bool:
+    """Whether the backend's error says the input is too long. Backends word
+    this differently; the phrases cover OpenAI, OpenRouter, Anthropic, vLLM
+    and llama.cpp."""
+    if getattr(error, "code", None) == "context_length_exceeded":
+        return True
+    text = str(error).lower()
+    return any(phrase in text for phrase in OVERFLOW_PHRASES)
+
+
+_LIMIT_PATTERNS = (
+    re.compile(r"maximum context length is (\d[\d,]*)"),
+    re.compile(r">\s*(\d[\d,]*)\s*maximum"),
+    re.compile(r"n_ctx\W+(\d+)"),
+)
+
+
+def overflow_limit(error: BadRequestError) -> int | None:
+    """The context window a too-long refusal names, if it names one:
+    "maximum context length is 128000 tokens" (OpenAI, OpenRouter, vLLM),
+    "210000 tokens > 200000 maximum" (Anthropic), "n_ctx": 8192 (llama.cpp)."""
+    text = str(error).lower()
+    for pattern in _LIMIT_PATTERNS:
+        if match := pattern.search(text):
+            return int(match.group(1).replace(",", ""))
+    return None
+
+
+def _int_or_none(value: Any) -> int | None:
+    return value if isinstance(value, int) and value > 0 else None
+
 
 # Type for the `tool_choice` argument. Accepts OpenAI's string modes
 # ("auto", "none", "required") or a tool name to force a specific call.
@@ -98,6 +184,7 @@ class LLM:
             client_kwargs["default_headers"] = default_headers
         self._apply_backend_defaults(client_kwargs)
         self._client = AsyncOpenAI(**client_kwargs)
+        self._context_windows: Dict[str, int] = {}
 
     def _apply_backend_defaults(
         self,
@@ -136,6 +223,104 @@ class LLM:
     @property
     def raw(self) -> AsyncOpenAI:
         return self._client
+
+    async def context_window(self) -> int:
+        """The most tokens a prompt to this model can hold. Asked of the
+        backend where it says: Anthropic, and on localhost a vLLM, LM Studio
+        or llama.cpp server. OpenRouter's public list gives its own models',
+        and OpenAI's as "openai/<model>". A refusal that names the limit
+        replaces the answer. Otherwise DEFAULT_CONTEXT_WINDOW. Asked once per
+        model; copies from with_model() share the answers."""
+        known = self._context_windows.get(self.model)
+        if known is None:
+            try:
+                known = await self._ask_context_window()
+            except Exception:
+                known = None
+            known = known or DEFAULT_CONTEXT_WINDOW
+            self._context_windows.setdefault(self.model, known)
+        return self._context_windows[self.model]
+
+    async def _ask_context_window(self) -> int | None:
+        if self.backend == Backend.OPENROUTER:
+            return await openrouter_context_length(self.model)
+        if self.backend == Backend.OPENAI:
+            return await openrouter_context_length(f"openai/{self.model}")
+        if self.backend == Backend.ANTHROPIC:
+            body = await self._get_json(
+                f"models/{self.model}",
+                headers={
+                    "x-api-key": self._client.api_key,
+                    "anthropic-version": "2023-06-01",
+                },
+            )
+            return _int_or_none(body.get("max_input_tokens"))
+        if self.backend == Backend.LOCALHOST:
+            return await self._ask_local_server()
+        return None
+
+    async def _ask_local_server(self) -> int | None:
+        """vLLM lists max_model_len with each model; LM Studio reports the
+        context it loaded the model with; llama.cpp the n_ctx it runs with."""
+        for ask in (self._ask_vllm, self._ask_lm_studio, self._ask_llama_cpp):
+            try:
+                found = await ask()
+            except Exception:
+                continue
+            if found:
+                return found
+        return None
+
+    async def _ask_vllm(self) -> int | None:
+        return _int_or_none(
+            self._listed(await self._get_json("models"), "max_model_len")
+        )
+
+    async def _ask_lm_studio(self) -> int | None:
+        body = await self._get_json(f"{self._server_root()}api/v0/models/{self.model}")
+        return _int_or_none(body.get("loaded_context_length")) or _int_or_none(
+            body.get("max_context_length")
+        )
+
+    async def _ask_llama_cpp(self) -> int | None:
+        body = await self._get_json(f"{self._server_root()}props")
+        settings_ = body.get("default_generation_settings") or {}
+        return _int_or_none(settings_.get("n_ctx")) or _int_or_none(body.get("n_ctx"))
+
+    def _listed(self, body: Dict[str, Any], field: str) -> Any:
+        """`field` of this model's entry in a /models list."""
+        for entry in body.get("data") or []:
+            if entry.get("id") == self.model:
+                return entry.get(field)
+        return None
+
+    def _server_root(self) -> str:
+        """The base URL without its /v1, where local servers keep their own
+        endpoints."""
+        base = str(self._client.base_url).rstrip("/")
+        return f"{base.removesuffix('/v1')}/"
+
+    async def _get_json(
+        self, path: str, headers: Optional[Dict[str, str]] = None
+    ) -> Dict[str, Any]:
+        response = await self._client.get(
+            path,
+            cast_to=httpx.Response,
+            options={
+                "headers": headers or {},
+                "timeout": _ASK_TIMEOUT,
+                "max_retries": 0,
+            },
+        )
+        return response.json()
+
+    def _too_long(self, error: BadRequestError) -> ContextLengthExceeded:
+        """The refusal as ContextLengthExceeded, keeping the limit it names
+        as this model's context window."""
+        limit = overflow_limit(error)
+        if limit is not None:
+            self._context_windows[self.model] = limit
+        return ContextLengthExceeded(str(error), limit)
 
     def with_model(self, model: str) -> "LLM":
         """Return this client for another model of the same backend.
@@ -402,30 +587,35 @@ class LLM:
         reasoning: bool = True,
         effort: Optional[ReasoningEffort] = None,
     ) -> GenerateResponse:
-        completion = await self._client.chat.completions.create(
-            **self._completion_params(
-                messages=messages,
-                system=system,
-                tools=tools,
-                tool_choice=tool_choice,
-                parallel_tool_calls=parallel_tool_calls,
-                response_format=response_format,
-                max_tokens=max_tokens,
-                temperature=temperature,
-                top_p=top_p,
-                frequency_penalty=frequency_penalty,
-                presence_penalty=presence_penalty,
-                stop=stop,
-                n=n,
-                seed=seed,
-                logprobs=logprobs,
-                top_logprobs=top_logprobs,
-                user=user,
-                extra=extra,
-                reasoning=reasoning,
-                effort=effort,
+        try:
+            completion = await self._client.chat.completions.create(
+                **self._completion_params(
+                    messages=messages,
+                    system=system,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    parallel_tool_calls=parallel_tool_calls,
+                    response_format=response_format,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    top_p=top_p,
+                    frequency_penalty=frequency_penalty,
+                    presence_penalty=presence_penalty,
+                    stop=stop,
+                    n=n,
+                    seed=seed,
+                    logprobs=logprobs,
+                    top_logprobs=top_logprobs,
+                    user=user,
+                    extra=extra,
+                    reasoning=reasoning,
+                    effort=effort,
+                )
             )
-        )
+        except BadRequestError as e:
+            if is_context_overflow(e):
+                raise self._too_long(e) from e
+            raise
         choice = completion.choices[0]
         return GenerateResponse(
             text=choice.message.content or "",
@@ -498,7 +688,12 @@ class LLM:
         # `parse` takes `response_format` as a Pydantic class directly and
         # handles the json_schema wrapping + client-side validation itself.
         params["response_format"] = schema
-        completion = await self._client.chat.completions.parse(**params)
+        try:
+            completion = await self._client.chat.completions.parse(**params)
+        except BadRequestError as e:
+            if is_context_overflow(e):
+                raise self._too_long(e) from e
+            raise
         choice = completion.choices[0]
         message = choice.message
         return StructuredResponse[T](
@@ -563,7 +758,13 @@ class LLM:
             # Ask the server to emit a final chunk carrying token usage.
             # Without this, streaming responses never include usage info.
             params["stream_options"] = {"include_usage": True}
-        async for event in await self._client.chat.completions.create(**params):
+        try:
+            events = await self._client.chat.completions.create(**params)
+        except BadRequestError as e:
+            if is_context_overflow(e):
+                raise self._too_long(e) from e
+            raise
+        async for event in events:
             # The final usage chunk has an empty `choices` list; surface it as
             # a StreamChunk with usage set instead of skipping it.
             if not event.choices:

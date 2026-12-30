@@ -188,6 +188,10 @@ class AgentInfo(BaseModel):
     backend: str
     tools: list[str]
     session_default: SessionDefault
+    compacts: bool = Field(
+        description="Whether the agent's sessions compact (its Context is a "
+        "CompactingContext), so POST /sessions/{id}/compact does something."
+    )
 
 
 class ConfigResponse(BaseModel):
@@ -239,6 +243,13 @@ class MessageResponse(BaseModel):
     )
     tool_call_id: str | None = None
     tool_calls: list[dict] | None = None
+    compaction: dict | None = Field(
+        default=None,
+        description=(
+            "Set on a summary: the earlier messages, up to `through`, were "
+            "compacted into this one, and later calls send it in their place."
+        ),
+    )
 
 
 class SendMessageResponse(BaseModel):

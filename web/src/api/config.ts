@@ -17,6 +17,8 @@ export interface AgentConfig {
   backend: string;
   tools: string[];
   session_default: SessionDefault;
+  /** Whether the agent's sessions compact, so POST /compact does something. */
+  compacts: boolean;
 }
 
 /** The local server the `localhost` backend talks to. The key itself is

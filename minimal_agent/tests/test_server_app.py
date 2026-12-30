@@ -15,7 +15,12 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
 from minimal_agent import App
-from minimal_agent.agent import INTERRUPTED_RESPONSE_MARKER, Agent, Context
+from minimal_agent.agent import (
+    INTERRUPTED_RESPONSE_MARKER,
+    Agent,
+    CompactingContext,
+    Context,
+)
 from minimal_agent.config import Backend, settings
 from minimal_agent.llm.local_server import (
     LocalServerUnreachableError,
@@ -959,6 +964,57 @@ async def test_publishing_an_event_wakes_the_waiting_session(tmp_path, serve):
     )
 
 
+class _SmallContext(CompactingContext):
+    context_window = 1_000
+    keep_recent = 0.005
+
+
+def compacting_agent() -> Agent:
+    return Agent(
+        llm=StubLLM("Summary or reply."),
+        tools=[],
+        prompt="You are a test agent.",
+        context_sources=[],
+        context_cls=_SmallContext,
+    )
+
+
+def test_config_says_which_agents_compact(tmp_path):
+    agents = {"plain": make_agent(), "compacting": compacting_agent()}
+    with TestClient(make_app(tmp_path, agents=agents)) as client:
+        infos = client.get("/api/config").json()["agents"]
+
+    assert {a["name"]: a["compacts"] for a in infos} == {
+        "plain": False,
+        "compacting": True,
+    }
+
+
+async def test_compact_summarizes_the_session(tmp_path, serve):
+    async with serve(make_app(tmp_path, agents=compacting_agent())) as http:
+        session_id = await create(http)
+        await send(http, session_id, "task one")
+        first = await watch(http, session_id, until="run.ended")
+        await send(http, session_id, "second question")
+        second = await watch(
+            http, session_id, after=first[-1]["seq"], until="run.ended"
+        )
+
+        resp = await http.post(f"/sessions/{session_id}/compact")
+        events = await watch(
+            http, session_id, after=second[-1]["seq"], until="compaction.done"
+        )
+
+        assert resp.status_code == 202
+        assert of_type(events, "compaction.started") == [{}]
+        (done,) = of_type(events, "compaction.done")
+        state = (await http.get(f"/sessions/{session_id}/messages")).json()
+        summary = state["messages"][-1]
+        assert summary["compaction"] == done["message"]["compaction"]
+        assert summary["compaction"]["reason"] == "manual"
+        assert state["messages"][0]["compaction"] is None
+
+
 def test_chat_routes_404_for_an_unknown_session(tmp_path):
     app = make_app(tmp_path)
     with TestClient(app) as client:
@@ -969,6 +1025,7 @@ def test_chat_routes_404_for_an_unknown_session(tmp_path):
         assert client.get(f"{base}/messages").status_code == 404
         assert client.get(f"{base}/events").status_code == 404
         assert client.post(f"{base}/stop").status_code == 404
+        assert client.post(f"{base}/compact").status_code == 404
         assert client.delete(f"{base}/items/x").status_code == 404
         decide = client.post(f"{base}/approvals/call_1", json={"allowed": True})
         assert decide.status_code == 404

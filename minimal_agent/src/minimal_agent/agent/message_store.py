@@ -139,10 +139,12 @@ class MessageStore:
         the same truthful-record approach `_validate_tool_pairs` uses for
         orphaned tool calls. The model sees on its next turn that the prior
         response never completed.
+
+        A summary (a user message with a compaction marker) is not a
+        request: the message looked at is the last one that isn't a summary.
         """
-        if not self._messages:
-            return
-        if self._messages[-1].role != Role.USER:
+        conversation = [m for m in self._messages if m.compaction is None]
+        if not conversation or conversation[-1].role != Role.USER:
             return
 
         self.append(Message(role=Role.ASSISTANT, content=INTERRUPTED_RESPONSE_MARKER))

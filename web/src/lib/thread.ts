@@ -163,9 +163,10 @@ function turnToParts(
 /**
  * Convert the saved transcript to assistant-ui messages.
  *
- * Typed user messages become user bubbles; reminders, notifications and
- * approval messages without their call become system messages (a harness
- * line, its kind in `metadata.custom.harness`). Everything between them is
+ * Typed user messages become user bubbles; reminders, notifications,
+ * summaries and approval messages without their call become system messages
+ * (a harness line, its kind in `metadata.custom.harness`). A summary the
+ * agent made mid-run splits that run into two turns, with the line between. Everything between them is
  * one agent turn, rendered as ONE assistant message whose parts sit in
  * message order (turnToParts). Ids come from transcript positions —
  * `msg-<i>` for a user message, `turn-<i>` for a turn starting at message
@@ -196,7 +197,14 @@ function toThreadMessages(
               id: `msg-${i}`,
               role: "system",
               content: [{ type: "text", text: harness.text }],
-              metadata: { custom: { harness: harness.kind } },
+              metadata: {
+                custom: {
+                  harness: harness.kind,
+                  ...(harness.kind === "compaction" && {
+                    tokensBefore: harness.tokensBefore,
+                  }),
+                },
+              },
             }
           : {
               id: `msg-${i}`,

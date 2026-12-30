@@ -7,6 +7,7 @@ import pytest
 from minimal_agent.agent import NullScope, SessionView, Workspace
 from minimal_agent.config import settings
 from minimal_agent.files import LocalFiles
+from minimal_agent.llm import llm as llm_module
 from minimal_agent.shell import LocalShell
 
 
@@ -14,6 +15,13 @@ from minimal_agent.shell import LocalShell
 def _settings_dir(tmp_path, monkeypatch):
     """Settings an App saves land in the test's tmp folder, never the repo's."""
     monkeypatch.setattr(settings, "SETTINGS_DIR", str(tmp_path / "settings"))
+
+
+@pytest.fixture(autouse=True)
+def _openrouter_list(monkeypatch):
+    """Tests never fetch OpenRouter's model list: it starts out fetched and
+    empty. Set entries with monkeypatch to look models up."""
+    monkeypatch.setattr(llm_module, "_openrouter_lengths", {})
 
 
 def bare_view(folder: Path | None = None) -> SessionView:

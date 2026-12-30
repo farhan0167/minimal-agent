@@ -1,7 +1,7 @@
 import { AuiIf, ThreadPrimitive } from "@assistant-ui/react";
 import { ArrowDownIcon } from "lucide-react";
 import type { ModelChoice, ReasoningState } from "../../hooks/use-chat-runtime";
-import type { EventWait, Wakeup } from "../../lib/chat-state";
+import type { Compacting, EventWait, Wakeup } from "../../lib/chat-state";
 import { Button } from "../ui/Button";
 import { Text } from "../ui/Text";
 import { AssistantMessage } from "./AssistantMessage";
@@ -23,6 +23,10 @@ interface ThreadProps {
   /** The events the agent waits for, each shown with a Cancel. */
   waits: EventWait[];
   onCancelWait: (itemId: string) => void;
+  /** A compaction asked for and not done yet, shown in the composer. */
+  compacting: Compacting;
+  /** Ask for a compaction; null when the agent's sessions don't compact. */
+  onCompact: (() => void) | null;
 }
 
 /**
@@ -42,6 +46,8 @@ export function Thread({
   onCancelWakeup,
   waits,
   onCancelWait,
+  compacting,
+  onCompact,
 }: ThreadProps) {
   return (
     <ThreadPrimitive.Root className="chat-thread flex h-full flex-col bg-app-bg">
@@ -87,6 +93,8 @@ export function Thread({
               onCancelWakeup={onCancelWakeup}
               waits={waits}
               onCancelWait={onCancelWait}
+              compacting={compacting}
+              onCompact={onCompact}
             />
           </div>
         </ThreadPrimitive.ViewportFooter>

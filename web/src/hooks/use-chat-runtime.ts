@@ -20,6 +20,7 @@ import {
 } from "@assistant-ui/react";
 import {
   cancelItem,
+  compactSession,
   decideApproval,
   getSessionState,
   sendMessage,
@@ -269,6 +270,16 @@ export function useChatRuntime(
     [sessionId],
   );
 
+  /** Shows "queued" at once; compaction.started and compaction.done
+   *  follow on the event stream. */
+  const compact = useCallback(() => {
+    dispatch({ type: "compact_requested" });
+    compactSession(sessionId).catch((err) => {
+      const error = err instanceof Error ? err.message : String(err);
+      dispatch({ type: "send_failed", error });
+    });
+  }, [sessionId]);
+
   const attachments = useMemo(
     () =>
       new CompositeAttachmentAdapter([
@@ -298,5 +309,7 @@ export function useChatRuntime(
     waits: state.waits,
     cancelWait,
     decide,
+    compacting: state.compacting,
+    compact,
   };
 }

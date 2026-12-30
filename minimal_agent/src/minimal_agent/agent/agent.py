@@ -9,6 +9,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
@@ -21,10 +22,31 @@ from ..context_sources import (
     WakeupSource,
     WorkspaceSource,
 )
-from ..events import CallResponse, RunEnd, RunEndStatus, RunStart
+from ..events import (
+    CallError,
+    CallFailed,
+    CallResponse,
+    RunEnd,
+    RunEndStatus,
+    RunStart,
+)
 from ..files import Files
-from ..llm import LLM, Message, Role, StreamAccumulator, StreamChunk
-from ..llm.types import ContentPart, LLMTool, ReasoningConfig, ReasoningEffort, Usage
+from ..llm import (
+    LLM,
+    ContextLengthExceeded,
+    Message,
+    Role,
+    StreamAccumulator,
+    StreamChunk,
+)
+from ..llm.types import (
+    ContentPart,
+    LLMTool,
+    ReasoningConfig,
+    ReasoningEffort,
+    ToolCall,
+    Usage,
+)
 from ..shell import Shell
 from ..skills import discover_skills
 from ..tools import ToolContext, dispatch
@@ -66,6 +88,75 @@ def _canonical_tools_json(tools: list[LLMTool]) -> str:
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+@dataclass
+class _CallResult:
+    """What one LLM call returned, filled in by _call_llm()."""
+
+    text: str = ""
+    reasoning: str | None = None
+    tool_calls: list[ToolCall] | None = None
+    usage: Usage | None = None
+
+
+async def _call_llm(
+    llm: LLM,
+    messages: list[Message],
+    tools: list[LLMTool],
+    result: _CallResult,
+    *,
+    stream: bool,
+    on_usage: Optional[OnUsageCallback],
+    reasoning: bool,
+    effort: ReasoningEffort | None,
+) -> AsyncGenerator[StreamChunk, None]:
+    """One LLM call, filling in `result`. Streaming, it yields each chunk as
+    it arrives; otherwise it yields nothing. A ContextLengthExceeded is
+    raised before the first chunk."""
+    if stream:
+        acc = StreamAccumulator()
+        async for chunk in llm.stream(
+            messages=messages,
+            tools=tools,
+            tool_choice="auto",
+            reasoning=reasoning,
+            effort=effort,
+        ):
+            acc.add(chunk)
+            yield chunk
+            # Usage rides the final chunk (include_usage is on by default in
+            # the facade), not a separate response object.
+            if chunk.usage:
+                result.usage = chunk.usage
+                if on_usage:
+                    on_usage(chunk.usage)
+        result.text = acc.text
+        result.reasoning = acc.reasoning or None
+        result.tool_calls = acc.tool_calls()
+        return
+    resp = await llm.generate(
+        messages=messages,
+        tools=tools,
+        tool_choice="auto",
+        reasoning=reasoning,
+        effort=effort,
+    )
+    result.usage = resp.usage
+    if on_usage and resp.usage:
+        on_usage(resp.usage)
+    result.text = resp.text
+    result.reasoning = resp.reasoning
+    result.tool_calls = resp.tool_calls
+
+
+async def _added(context: Context, before: int) -> list[Message]:
+    """The messages the context appended to its own store, such as a
+    summary, since the store held `before`. Saved before they are returned."""
+    added = context.store.messages[before:]
+    if added:
+        await context.scope.flush()
+    return added
 
 
 class _Toolset(NamedTuple):
@@ -444,6 +535,13 @@ class Agent:
         status = RunEndStatus.MAX_TURNS
         suspend = suspend if suspend is not None else asyncio.Event()
 
+        call_settings = {
+            "stream": stream,
+            "on_usage": on_usage,
+            "reasoning": reasoning,
+            "effort": effort,
+        }
+
         try:
             for turn in range(self._max_turns):
                 tool_ctx = ToolContext(
@@ -453,71 +551,59 @@ class Agent:
                     suspend=suspend,
                     llm=llm,
                 )
-                messages = await context.assemble()
+                before = len(context.store)
+                messages = await context.assemble(llm=llm)
+                for message in await _added(context, before):
+                    yield message
                 calls += 1
                 call_t0 = time.monotonic()
-
-                if stream:
-                    acc = StreamAccumulator()
-                    usage: Optional[Usage] = None
-                    async for chunk in llm.stream(
-                        messages=messages,
-                        tools=toolset.llm_tools,
-                        tool_choice="auto",
-                        reasoning=reasoning,
-                        effort=effort,
+                result = _CallResult()
+                try:
+                    async for chunk in _call_llm(
+                        llm, messages, toolset.llm_tools, result, **call_settings
                     ):
-                        acc.add(chunk)
                         yield chunk
-                        # Usage rides the final chunk (include_usage is on by
-                        # default in the facade), not a separate response
-                        # object.
-                        if chunk.usage:
-                            usage = chunk.usage
-                            if on_usage:
-                                on_usage(chunk.usage)
-                    text = acc.text
-                    reasoning_trace = acc.reasoning or None
-                    tool_calls = acc.tool_calls()
-                else:
-                    resp = await llm.generate(
-                        messages=messages,
-                        tools=toolset.llm_tools,
-                        tool_choice="auto",
-                        reasoning=reasoning,
-                        effort=effort,
-                    )
-                    usage = resp.usage
-                    if on_usage and resp.usage:
-                        on_usage(resp.usage)
-                    text = resp.text
-                    reasoning_trace = resp.reasoning
-                    tool_calls = resp.tool_calls
+                except ContextLengthExceeded:
+                    events.emit(CallFailed(error=CallError.CONTEXT_LENGTH))
+                    before = len(context.store)
+                    if not await context.on_overflow(llm):
+                        raise
+                    messages = await context.assemble(llm=llm)
+                    for message in await _added(context, before):
+                        yield message
+                    calls += 1
+                    call_t0 = time.monotonic()
+                    result = _CallResult()
+                    async for chunk in _call_llm(
+                        llm, messages, toolset.llm_tools, result, **call_settings
+                    ):
+                        yield chunk
 
                 events.emit(
                     CallResponse(
                         latency_ms=int((time.monotonic() - call_t0) * 1000),
-                        usage=usage.model_dump() if usage else None,
-                        tool_calls=len(tool_calls or []),
+                        usage=result.usage.model_dump() if result.usage else None,
+                        tool_calls=len(result.tool_calls or []),
                     )
                 )
+                context.record_usage(result.usage)
 
                 assistant_msg = Message(
                     role=Role.ASSISTANT,
-                    content=text,
-                    reasoning=reasoning_trace,
-                    tool_calls=tool_calls,
+                    content=result.text,
+                    reasoning=result.reasoning,
+                    tool_calls=result.tool_calls,
                 )
                 context.add(assistant_msg)
                 yield assistant_msg
 
-                if not tool_calls:
+                if not result.tool_calls:
                     await context.scope.flush()
                     status = RunEndStatus.COMPLETED
                     return
 
                 pending_parts: list[ContentPart] = []
-                for tc in tool_calls:
+                for tc in result.tool_calls:
                     result_msg, extra_parts = await dispatch(
                         tc, toolset.by_name, tool_ctx
                     )

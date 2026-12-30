@@ -1,4 +1,5 @@
 from .agent import Agent
+from .compaction import CompactingContext, CompactionFailed
 from .context import Context
 from .file_storage import FileStorage
 from .message_store import INTERRUPTED_RESPONSE_MARKER, MessageStore
@@ -19,6 +20,8 @@ from .workspace import Workspace
 __all__ = [
     "Agent",
     "BlobNotFoundError",
+    "CompactingContext",
+    "CompactionFailed",
     "Context",
     "FileStorage",
     "INTERRUPTED_RESPONSE_MARKER",

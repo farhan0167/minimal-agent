@@ -6,11 +6,11 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 
-from ..agent import INTERRUPTED_RESPONSE_MARKER, Agent, Session
+from ..agent import INTERRUPTED_RESPONSE_MARKER, Agent, CompactingContext, Session
 from ..config import Backend
 from ..events import RunEndStatus
 from ..llm import LLM, LLMRegistry
-from ..llm.types import Message, Role, StreamChunk, Usage
+from ..llm.types import CompactionReason, Message, Role, StreamChunk, Usage
 from .approvals import apply_decision, ask_later
 from .feed import SessionEventType, SessionFeed
 from .inbox import Inbox
@@ -128,7 +128,10 @@ class Worker:
         waiting call, the call runs here and the message has its result.
         One for a call that isn't waiting adds nothing."""
         for item in claim.undelivered():
-            if item.kind == InboxKind.APPROVAL:
+            if item.kind == InboxKind.COMPACT:
+                await self.compact(claim, agent, session)
+                message = None
+            elif item.kind == InboxKind.APPROVAL:
                 message = await apply_decision(item.decision, agent, session)
             else:
                 message = item.to_message()
@@ -138,6 +141,36 @@ class Worker:
             await self.inbox.mark_delivered(claim, [item])
             if message is not None:
                 await publish_delivered(self.feed, claim, item, message)
+
+    async def compact(self, claim: Claim, agent: Agent, session: Session) -> None:
+        """Compact the session for a COMPACT item, on the session's model.
+        Nothing happens for a session whose context can't compact. Like an
+        agent error, a failed compaction is not retried: compaction.done
+        carries the error, and the transcript is unchanged."""
+        context = session.context
+        if not isinstance(context, CompactingContext):
+            return
+        llm = self.llm_for(claim, agent, session) or agent.llm
+        await self.feed.publish(
+            claim.session_id,
+            SessionEventType.COMPACTION_STARTED,
+            {},
+            run_id=claim.run_id,
+        )
+        try:
+            summary = await context.compact(llm, reason=CompactionReason.MANUAL)
+        except Exception as e:
+            logger.exception("compaction failed in session %s", claim.session_id)
+            done = {"error": repr(e)}
+        else:
+            await session.flush()
+            done = {"message": message_data(summary)} if summary else {"skipped": True}
+        await self.feed.publish(
+            claim.session_id,
+            SessionEventType.COMPACTION_DONE,
+            done,
+            run_id=claim.run_id,
+        )
 
     async def run_agent(self, claim: Claim, agent: Agent, session: Session) -> None:
         """Agent errors end the run with status error. They are not retried:
@@ -243,6 +276,10 @@ class Worker:
                 events.append(
                     (SessionEventType.TOOL_CALL_DELTA, {"tool_calls": deltas})
                 )
+        elif output.compaction is not None:
+            events.append(
+                (SessionEventType.COMPACTION_DONE, {"message": message_data(output)})
+            )
         else:
             event_type = {
                 Role.ASSISTANT: SessionEventType.ASSISTANT,
@@ -273,8 +310,9 @@ class Worker:
 
 def needs_reply(session: Session) -> bool:
     """False once the agent has given its final answer. Keeps a retry after
-    a finished run from answering twice."""
-    messages = session.context.store.messages
+    a finished run from answering twice. A summary is not something to
+    answer, so the last message looked at is the last that isn't one."""
+    messages = [m for m in session.context.store.messages if m.compaction is None]
     if not messages:
         return False
     last = messages[-1]

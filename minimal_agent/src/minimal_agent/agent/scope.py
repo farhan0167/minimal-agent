@@ -42,6 +42,7 @@ from ..events import (
     AgentEnd,
     AgentEndStatus,
     AgentSpawn,
+    CallRequest,
     CallResponse,
     Envelope,
     EventEmitter,
@@ -50,6 +51,7 @@ from ..events import (
 )
 from ..llm.types import Usage
 from .message_store import MessageStore
+from .meta import LastCall
 from .sinks import CallLogSink, RunLogSink, TraceSink
 from .storage import Recording
 
@@ -109,6 +111,9 @@ class ScopeMetaSink:
     accumulates usage from call.response into the scope's totals — and
     forwards it to the session root's totals, so session.json truthfully
     includes every nested agent. Accounting is a sink, not a host callback.
+
+    Each of this scope's own calls (not its children's) is also reported to
+    the call listeners as a LastCall, before the totals are added to.
     """
 
     def __init__(
@@ -118,13 +123,22 @@ class ScopeMetaSink:
         self.backend: str | None = None
         self._totals = totals
         self._root_totals = root_totals
+        self._store_len = 0
+        self.call_listeners: list[Callable[[LastCall], None]] = []
 
     def handle(self, envelope: Envelope) -> None:
         if isinstance(envelope.event, RunStart):
             self.model = envelope.event.model
             self.backend = envelope.event.backend
+        elif isinstance(envelope.event, CallRequest):
+            self._store_len = envelope.event.store_len
         elif isinstance(envelope.event, CallResponse) and envelope.event.usage:
             usage = Usage(**envelope.event.usage)
+            last_call = LastCall(
+                prompt_tokens=usage.prompt_tokens, store_len=self._store_len
+            )
+            for listener in self.call_listeners:
+                listener(last_call)
             self._totals.add(usage)
             if self._root_totals is not None:
                 self._root_totals.add(usage)
@@ -284,6 +298,11 @@ class RecordedScope:
 
     def children_of(self, tool_call_id: str | None) -> list[str]:
         return list(self._spawned.get(tool_call_id, []))
+
+    def subscribe_calls(self, fn: Callable[[LastCall], None]) -> None:
+        """Call fn after each of this scope's own LLM calls that reported
+        usage, before the totals' listeners hear of it."""
+        self._meta_sink.call_listeners.append(fn)
 
     async def flush(self) -> None:
         await self.recording.storage.flush()
