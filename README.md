@@ -84,6 +84,7 @@ For the full guide to building your own agent — custom tools, prompts, context
 
 - **Tools** — subclass `BaseTool` with a Pydantic input schema and an `invoke()` method. Built-in: `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `run_shell`, `spawn_agents`, `web_search`, `web_extract`. See [Tools](minimal_agent/README.md#tools).
 - **MCP** — plug any [MCP](https://modelcontextprotocol.io) server's tools in alongside the built-ins, over stdio or streamable HTTP. See [Connect MCP servers](#connect-mcp-servers).
+- **Compaction** — `CompactingContext` summarizes the older part of a long session and sends the summary in its place, at a token threshold, when a call is too long, or on demand. See [Compaction](minimal_agent/README.md#compaction).
 - **Context sources** — inject dynamic environment info (git status, directory trees, your own) into what the model sees, with control over when it's gathered and how fresh it stays. See [Context sources](minimal_agent/README.md#4-write-a-custom-context-source).
 - **Reasoning** — turn on a model's "thinking" via `ReasoningConfig`; the trace rides on `message.reasoning`. See [Reasoning](minimal_agent/README.md#reasoning).
 - **Skills** — reusable prompt templates loaded on demand from `.minimal_agent/skills/`, following the [Agent Skills Specification](https://agentskills.io/specification). See [Skills](minimal_agent/README.md#5-write-a-skill).

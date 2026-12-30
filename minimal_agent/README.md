@@ -313,6 +313,7 @@ asyncio.run(main())
 | `publish(event, text, key=)` | Something happened that agents may be waiting for (see [Waiting for an event](#waiting-for-an-event)). Returns the ids of the sessions it woke |
 | `awaiting_approval(session_id)` | Tool calls waiting for the user's permission |
 | `approve(session_id, tool_call_id)`, `deny(...)` | Decide a waiting call. Allowed, it runs; either way the agent carries on |
+| `compact(session_id)` | Summarize the older part of the conversation once the current run ends (see [Compaction](#compaction)). Does nothing unless the agent's Context is a `CompactingContext` |
 | `cancel(item_id)` | Take back something queued before the agent sees it |
 | `pending(session_id)` | What's waiting, including reminders not yet due |
 | `transcript(session_id)` | The saved conversation |
@@ -447,6 +448,7 @@ Jobs run in the session's shell, so the agent needs one (`shell=`, see [Files an
 | `GET /api/sessions/{id}/messages` | `state()`: `messages`, `pending`, `awaiting_approval`, `running`, `seq` |
 | `GET /api/sessions/{id}/events?after=N` | `watch()` as server-sent events. Each event's name is its type, its id is its `seq`, its data is the whole event |
 | `POST /api/sessions/{id}/stop` | `stop()` |
+| `POST /api/sessions/{id}/compact` | `compact()`. Returns `202 {"item_id"}`; `compaction.started` and `compaction.done` follow on the events |
 | `DELETE /api/sessions/{id}/items/{item_id}` | `cancel()` a queued item |
 | `POST /api/sessions/{id}/approvals/{tool_call_id}` | `approve()` or `deny()`. Body: `{"allowed": true}`. Returns `202 {"item_id"}`, or `404` if the call isn't waiting |
 | `POST /api/events` | `publish()`. Body: `event`, `text`, optional `key`. Returns `{"session_ids"}` |
@@ -548,7 +550,7 @@ Every session records itself as it runs: the transcript (`messages.jsonl`), a ti
 
 `Context` is the agent's view of the conversation. It wraps a `MessageStore` (append-only message log) with the system prompt and a projection strategy. Each LLM call goes through `context.assemble()`, which prepends the system prompt, projects the history, and injects fresh content from any RUN/CALL-placed context sources — without ever writing that content to the transcript. `get_messages()` returns the clean conversation (no injected blocks, no I/O), which is what UIs should render.
 
-The **projection** is the seam between the two: the store is the durable transcript, and `context.project()` decides which of it the model actually sees. It returns everything by default. Subclass `Context`, override `project()`, and hand the class to the agent to shape history instead — a sliding window, a token budget, tool-result decay. See [Manage the context window](#6-manage-the-context-window).
+The **projection** is the seam between the two: the store is the durable transcript, and `context.project()` decides which of it the model actually sees. It returns everything by default. `CompactingContext` summarizes the older part of a long session and sends the summary in its place; or subclass `Context`, override `project()`, and hand the class to the agent to shape history yourself — a sliding window, a token budget, tool-result decay. See [Manage the context window](#6-manage-the-context-window).
 
 ### Session view
 
@@ -1055,7 +1057,38 @@ Skills can reference additional files (`scripts/`, `references/`, `assets/`) alo
 
 Long conversations eventually outgrow the model's context window. `max_turns` doesn't help — it caps LLM *calls*, not tokens. The lever is the **projection**: the store is the durable transcript, and `Context.project()` decides which of it the model actually sees on each call. It returns everything by default.
 
-To shape history, subclass `Context`, override `project()`, and pass the class to the agent:
+#### Compaction
+
+`CompactingContext` summarizes the older part of a session once it gets big, and sends the summary in its place. Its limits are fractions of the model's context window; subclass it to set your own:
+
+```python
+from minimal_agent import Agent, CompactingContext
+
+
+class SweContext(CompactingContext):
+    compact_at = 0.7  # compact when the prompt reaches this much of the window (default 0.8)
+    keep_recent = 0.1  # keep this much of the window in the newest messages, word for word (default 0.15)
+    context_window = 200_000  # optional: the window in tokens, instead of asking the model's backend
+
+
+agent = Agent(llm=llm, tools=[...], context_cls=SweContext)
+```
+
+How it works:
+
+- **The window.** Unless `context_window` is set, it's `await llm.context_window()`, found once per model. OpenRouter's public model list gives the `context_length` of its own models and of OpenAI's, as `openai/<model>` (OpenAI's API doesn't say); the list is fetched once per process, with no key and no model name sent. Anthropic is asked for `max_input_tokens`, and on `localhost` a vLLM (`max_model_len`), LM Studio (the loaded context) or llama.cpp (`n_ctx`) server. A model none of these know is assumed to take `DEFAULT_CONTEXT_WINDOW`, 1,000,000 tokens, until a refusal names the real limit ("maximum context length is 128000 tokens"); from then on that is the window.
+- **When.** After each call, the context keeps the prompt size the backend reported (`usage.prompt_tokens`), and the session saves it in `session.json` as `last_call`, so a resumed session (and the worker's next turn) knows it too. Before each call it adds an estimate, four characters a token, for the messages since. At `compact_at` of the window it compacts before sending.
+- **The cut.** The latest assistant message with at least `keep_recent` tokens from it to the end. The loop answers every tool call before the next LLM call, so a cut there never separates a call from its result.
+- **The summary.** Everything before the cut goes to the run's own model as a plain-text transcript (long tool results clipped), with `summary_prompt` as the system prompt. The call is recorded like a sub-agent: an `agent.spawn` with `spawned_by: "compaction"`, then `context.compacted` on the session's trace. If the model refuses the transcript as too long, its first half is summarized, then that summary with the second half.
+- **What's stored.** The summary is appended to the store as a user message with `message.compaction` set (`through`, `tokens_before`, `reason`). Nothing is deleted. From then on `project()` sends the summary, then the messages from the cut on. The next compaction summarizes the previous summary and what came after it.
+- **Too long anyway.** When the backend refuses a call as too long (`ContextLengthExceeded`, recognized for OpenAI, OpenRouter, Anthropic, vLLM and llama.cpp), the context compacts and the call is tried once more. The trace has a `call.failed` before it. The window is then taken as the limit the refusal names or, failing that, as smaller than the prompt that didn't fit. For a model whose window isn't known this is how the first compaction comes, so set `context_window` to compact before a refusal instead.
+- **On demand.** `client.compact(session_id)` (`POST /api/sessions/{id}/compact`) compacts once the current run ends; the feed reports `compaction.started` and `compaction.done`. The web UI has a Compact button for agents whose sessions compact.
+
+`Agent.run()` yields a summary it makes mid-run, so a host can show it; the worker publishes it as `compaction.done`. The projection only picks stored messages, so every call is still recorded as store ranges and replays exactly.
+
+#### Your own projection
+
+To shape history another way, subclass `Context`, override `project()`, and pass the class to the agent:
 
 ```python
 from minimal_agent import Agent, Context, Message
@@ -1092,13 +1125,13 @@ class RedactingContext(Context):
         super().add(msg)
 ```
 
-`assemble()` is `async`, so a subclass can do real work per call — consult a token budget against the model's true limit, fetch from a vector store, summarize when the transcript crosses a threshold. And since a subclass gets `self._session.state_dir` (a real directory the framework never touches), it can cache what it computes and survive a resume.
+`assemble()` is `async`, so a subclass can do real work per call — consult a token budget against the model's true limit, fetch from a vector store, summarize when the transcript crosses a threshold. It gets the run's LLM as `assemble(llm=...)`. Three more hooks are how `CompactingContext` works, and do nothing on `Context`: `record_usage(usage)` after each call, `restore_last_call(last_call)` when a session is loaded, and `on_overflow(llm)` when the backend refuses a call as too long (return `True` once `project()` returns less, to have the call tried again). And since a subclass gets `self._session.state_dir` (a real directory the framework never touches), it can cache what it computes and survive a resume.
 
 #### Projection and the audit trail
 
 Every LLM call records which slices of the store it sent, so `reconstruct_call()` can rebuild the exact model input and verify it against a hash (see [Observability](#observability)). A projection that **selects** stored messages — windows, filters, budgets, pins — is recorded as store-index ranges and stays fully reconstructible, even when the ranges are disjoint.
 
-A projection that **synthesizes** messages (a summary, an elided tool result — anything the store doesn't literally contain) has no honest range expression. Those calls record `projected: null` and `reconstruct_call()` reports them non-reconstructible, with a reason, rather than replaying a wrong input and reporting a healthy session as tampered. That's a real tradeoff to make deliberately: summarization buys you tokens and costs you byte-exact replay.
+A projection that **rewrites or synthesizes** messages (a summary it makes up on the fly, an elided tool result — anything the store doesn't literally contain) is recorded by value: those messages go into `blobs/`, the record refers to them in the order the model saw them, and the call still replays exactly. Records written before this (`projected: null`, from early versions) are reported non-reconstructible, with a reason. `CompactingContext` needs neither: its summaries are stored messages, so its calls are all ranges.
 
 #### Resuming
 
