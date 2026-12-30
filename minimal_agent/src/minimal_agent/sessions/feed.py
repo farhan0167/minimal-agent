@@ -23,6 +23,8 @@ class SessionEventType(StrEnum):
     TOOL_RESULT = "tool_result"
     USER_PARTS = "user_parts"
     APPROVAL_REQUESTED = "approval.requested"
+    COMPACTION_STARTED = "compaction.started"
+    COMPACTION_DONE = "compaction.done"
     RUN_ENDED = "run.ended"
 
 

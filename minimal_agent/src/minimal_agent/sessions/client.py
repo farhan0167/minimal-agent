@@ -189,6 +189,13 @@ class SessionClient:
         waiting."""
         return await self._decide(session_id, tool_call_id, allowed=False)
 
+    async def compact(self, session_id: str) -> str:
+        """Summarize the older part of the conversation now, so later calls
+        send the summary in its place. The worker does it once the current
+        run ends. Only a session whose agent uses a CompactingContext is
+        compacted; for any other, the item is done without a change."""
+        return await self._put(session_id, InboxKind.COMPACT, "", None)
+
     async def stop(self, session_id: str) -> None:
         """End the current run once its running tool calls finish, and
         cancel what the agent booked to carry on later: its sleep, the

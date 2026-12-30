@@ -17,6 +17,7 @@ class InboxKind(StrEnum):
     REMINDER = "reminder"
     NOTIFICATION = "notification"
     APPROVAL = "approval"
+    COMPACT = "compact"
 
 
 class ItemStatus(StrEnum):
@@ -46,7 +47,8 @@ class InboxItem(BaseModel):
     """Something for a session's agent. USER items are what a person wrote;
     REMINDER and NOTIFICATION items reach the model as a tagged user message, so
     it knows no person typed them. An APPROVAL item carries a decision; the
-    worker applies it, running the call if it was allowed.
+    worker applies it, running the call if it was allowed. A COMPACT item
+    asks the worker to compact the session; its content is empty.
 
     run_at is when the item is due (None means now). Items with the same
     dedupe_key are stored once. reasoning and effort are the Thinking
@@ -101,8 +103,8 @@ class InboxItem(BaseModel):
         return self.run_at is None or self.run_at <= now
 
     def to_message(self) -> Message:
-        """The item as it enters the transcript. Not for APPROVAL items: the
-        worker applies those."""
+        """The item as it enters the transcript. Not for APPROVAL or COMPACT
+        items: the worker applies those."""
         if self.kind == InboxKind.USER:
             return Message(role=Role.USER, content=self.content)
         tag = _TAGS[self.kind]

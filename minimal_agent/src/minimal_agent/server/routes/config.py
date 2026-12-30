@@ -4,7 +4,7 @@ from importlib.metadata import PackageNotFoundError, version
 
 from fastapi import APIRouter, Depends
 
-from ...agent import Agent
+from ...agent import Agent, CompactingContext
 from ...llm import LLMRegistry
 from ...llm.local_server import LocalServerStore
 from ..deps import get_agents, get_llms, get_local_server, get_session_defaults
@@ -40,6 +40,7 @@ async def get_config(
                 backend=str(agent.llm.backend),
                 tools=[t.name for t in agent.tools],
                 session_default=await session_default(name, agent, defaults, llms),
+                compacts=issubclass(agent.context_cls, CompactingContext),
             )
             for name, agent in agents.items()
         ],
