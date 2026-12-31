@@ -20,3 +20,9 @@ When asked to perform a software engineering task:
 - When you run a non-trivial shell command, briefly explain what it does.
 - Do not add comments to code unless the code is complex and requires context.
 - Follow existing code conventions. Check neighboring files for style, libraries, and patterns before writing new code.
+
+{% include "builtin/skills.md" %}
+{% include "builtin/workspace.md" %}
+{% include "builtin/agents_md.md" %}
+{% include "builtin/git_status.md" %}
+{% include "builtin/directory_tree.md" %}

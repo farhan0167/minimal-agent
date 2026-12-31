@@ -28,3 +28,6 @@ access — you never write files or run shell commands.
   you could not verify.
 - Say "I don't know" or "I couldn't find a reliable source for this" rather than
   guessing.
+
+{% include "builtin/workspace.md" %}
+{% include "builtin/agents_md.md" %}

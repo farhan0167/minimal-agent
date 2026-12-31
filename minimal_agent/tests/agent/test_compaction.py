@@ -29,6 +29,7 @@ from minimal_agent.llm.types import (
     ToolCall,
     Usage,
 )
+from minimal_agent.prompt.built_ins import BUILT_IN
 
 
 class SmallContext(CompactingContext):
@@ -98,7 +99,6 @@ def make_agent(tmp_path, llm, context_cls=SmallContext) -> Agent:
         llm,
         tools=[],
         prompt="Test agent.",
-        context_sources=[],
         context_cls=context_cls,
         session_manager=SessionManager(base_dir=tmp_path),
     )
@@ -236,6 +236,46 @@ async def test_a_call_past_the_threshold_compacts_before_the_next(tmp_path):
     assert "[user]\ntask one" in transcript
     assert "[user]\nsecond" in transcript
     assert "third" not in transcript
+
+
+async def test_after_a_compaction_the_next_run_renders_the_prompt_again(
+    tmp_path, monkeypatch
+):
+    renders: list[int] = []
+
+    async def counting(session) -> str:
+        renders.append(1)
+        return f"v{len(renders)}"
+
+    monkeypatch.setitem(BUILT_IN, "agents_md", counting)
+    llm = FakeLLM(
+        [
+            answer("answer one", prompt_tokens=500),
+            answer("answer two", prompt_tokens=2_000),
+            answer("answer three"),
+            answer("answer four"),
+        ]
+    )
+    agent = Agent(
+        llm,
+        tools=[],
+        prompt="Test agent. {{ agents_md }}",
+        context_cls=SmallContext,
+        session_manager=SessionManager(base_dir=tmp_path),
+    )
+    session = await agent.create_session()
+
+    for text in ("task one", "second", "third", "fourth"):
+        await ask(agent, session, text)
+
+    assert len(llm.summary_calls) == 1
+    # The run that compacted keeps its prompt; the next one renders again.
+    assert [call[0].content for call in llm.sent] == [
+        "Test agent. v1",
+        "Test agent. v1",
+        "Test agent. v1",
+        "Test agent. v2",
+    ]
 
 
 async def test_the_compacted_call_replays_from_the_store(tmp_path):

@@ -78,14 +78,14 @@ asyncio.run(main())
 
 That's a working agent. It reads the user message, calls the LLM, uses tools if needed, and prints the response. Sessions are persisted to disk automatically and can be resumed with `agent.load_session(session_id)`.
 
-For the full guide to building your own agent — custom tools, prompts, context sources, reasoning, skills, sub-agents, and the observability model — see **[minimal_agent/README.md](minimal_agent/README.md)**.
+For the full guide to building your own agent — custom tools, prompt templates, reasoning, skills, sub-agents, and the observability model — see **[minimal_agent/README.md](minimal_agent/README.md)**.
 
 ## What you get
 
 - **Tools** — subclass `BaseTool` with a Pydantic input schema and an `invoke()` method. Built-in: `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `run_shell`, `spawn_agents`, `web_search`, `web_extract`. See [Tools](minimal_agent/README.md#tools).
 - **MCP** — plug any [MCP](https://modelcontextprotocol.io) server's tools in alongside the built-ins, over stdio or streamable HTTP. See [Connect MCP servers](#connect-mcp-servers).
 - **Compaction** — `CompactingContext` summarizes the older part of a long session and sends the summary in its place, at a token threshold, when a call is too long, or on demand. See [Compaction](minimal_agent/README.md#compaction).
-- **Context sources** — inject dynamic environment info (git status, directory trees, your own) into what the model sees, with control over when it's gathered and how fresh it stays. See [Context sources](minimal_agent/README.md#4-write-a-custom-context-source).
+- **Prompt templates** — the prompt is a Jinja template rendered once per session, with per-session variables you pass (a user's plan, role, language) and built-ins the framework gathers (workspace, AGENTS.md, git status, directory tree). Nothing is injected afterwards, so the model's input only grows at the end and caches well. See [System Prompt](minimal_agent/README.md#system-prompt).
 - **Reasoning** — turn on a model's "thinking" via `ReasoningConfig`; the trace rides on `message.reasoning`. See [Reasoning](minimal_agent/README.md#reasoning).
 - **Skills** — reusable prompt templates loaded on demand from `.minimal_agent/skills/`, following the [Agent Skills Specification](https://agentskills.io/specification). See [Skills](minimal_agent/README.md#5-write-a-skill).
 - **Sub-agents** — the built-in `spawn_agents` tool fans work out to concurrent sub-agents, each fully recorded under the parent session. See [Spawning sub-agents](minimal_agent/README.md#spawning-sub-agents).

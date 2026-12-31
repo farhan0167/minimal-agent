@@ -51,7 +51,6 @@ def make_setup(tmp_path):
             own,
             tools=list(tools),
             prompt="Test agent.",
-            context_sources=[],
             session_manager=SessionManager(base_dir=sessions_dir),
         )
         agents = {"default": agent}

@@ -6,9 +6,8 @@ sink. Emission is fire-and-forget — `emit()` never raises and never blocks on
 anything slower than a buffered file append, so the observability layer
 cannot kill, stall, or alter a run.
 
-Lives at the package top level (like `context_sources.py`, for the same
-reason): both `agent/` and `tools/` emit events, and `tools/` must not
-import from `agent/`.
+Lives at the package top level because both `agent/` and `tools/` emit
+events, and `tools/` must not import from `agent/`.
 
 See [.claude/specifications/observability.md](.claude/specifications/observability.md).
 """
@@ -37,7 +36,6 @@ class EventType(StrEnum):
     CONTEXT_COMPACTED = "context.compacted"
     TOOL_START = "tool.start"
     TOOL_END = "tool.end"
-    SOURCE_FAILED = "source.failed"
     AGENT_SPAWN = "agent.spawn"
     AGENT_END = "agent.end"
 
@@ -73,20 +71,6 @@ class ToolStatus(StrEnum):
 
 
 @dataclass(frozen=True)
-class InjectedBlock:
-    """One block of live content injected into an assembled message list.
-
-    `text` is verbatim what assembly produced — framing included — so
-    reconstruction is pure data, immune to code drift in framing constants.
-    """
-
-    # Store index of the user message the text was merged into;
-    # None ⇒ the text was a standalone trailing carrier's full content.
-    anchor: int | None
-    text: str
-
-
-@dataclass(frozen=True)
 class SessionCreated:
     type: ClassVar[EventType] = EventType.SESSION_CREATED
 
@@ -105,12 +89,9 @@ class RunStart:
     model: str
     backend: str
     tools_json: str  # canonical JSON: sorted by name, compact separators
-    # The stable system-prompt layer (behavior prompt + SESSION blocks),
-    # constant for the run's lifetime — a run-level fact. Blob-interned by
-    # RunLogSink. Always the fully rendered prompt: Agent.run() awaits the
-    # context's SESSION gather before emitting this event. The volatile
-    # layer (live injected blocks) rides each call.request as
-    # injected_run/injected_call instead.
+    # The rendered prompt, the same for every call of the run — a
+    # run-level fact. Blob-interned by RunLogSink. Agent.run() renders it
+    # before emitting this event.
     system_prompt: str | None
     store_len: int  # store size when the run began
 
@@ -141,8 +122,6 @@ class CallRequest:
     projected: list[ProjectionEntry]
     store_len: int  # ⇒ the reply lands at this index
     # The system prompt is a run-level fact — it rides run.start, not here.
-    injected_run: InjectedBlock | None
-    injected_call: InjectedBlock | None
     assembled_sha256: str
 
 
@@ -197,14 +176,6 @@ class ToolEnd:
 
 
 @dataclass(frozen=True)
-class SourceFailed:
-    type: ClassVar[EventType] = EventType.SOURCE_FAILED
-    source: str  # source.name
-    # Exception type name only — messages can carry paths/secrets.
-    error: str
-
-
-@dataclass(frozen=True)
 class AgentSpawn:
     """A child scope was opened under this scope — a nested agent is
     about to run. Emitted on the parent's emitter by `Scope.child()`."""
@@ -240,7 +211,6 @@ Event = Union[
     ContextCompacted,
     ToolStart,
     ToolEnd,
-    SourceFailed,
     AgentSpawn,
     AgentEnd,
 ]

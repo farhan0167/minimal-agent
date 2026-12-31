@@ -56,6 +56,7 @@ class TestBuiltinTools:
     @pytest.mark.parametrize(
         "name",
         [
+            "CurrentTime",
             "EditFile",
             "Glob",
             "Grep",

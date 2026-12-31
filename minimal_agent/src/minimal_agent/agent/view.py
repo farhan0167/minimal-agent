@@ -7,11 +7,10 @@ identity, its conversation so far, a place to remember things, a way to be
 observed, a way to spawn children.
 
 One view is minted alongside every `Context` (in `Scope.new_context()`) and
-threaded to both extension surfaces: `ToolContext.session` for tools, and
-the `gather(session)` argument for context sources. Everything
-session-specific reaches extension code through it — never through a tool's
-or source's constructor, which would be agent-level state shared across
-every session that agent serves.
+handed to tools as `ToolContext.session`, and to the built-in variables the
+prompt is rendered with. Everything session-specific reaches extension code
+through it — never through a tool's constructor, which would be agent-level
+state shared across every session that agent serves.
 
 Each field is a *facet*: the narrowest interface that serves its consumer.
 The transcript is structurally read-only, events are fire-and-forget, and
@@ -20,9 +19,10 @@ session-scoped capabilities land here as new fields, additively.
 """
 
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, overload
 
 from ..llm.types import Message, ToolCall
@@ -31,6 +31,7 @@ from .workspace import Workspace
 
 if TYPE_CHECKING:
     from ..files import Files
+    from ..prompt import Value
     from ..shell import Shell
     from .message_store import MessageStore
     from .scope import Scope
@@ -86,8 +87,8 @@ class Transcript(Sequence[Message]):
 class SessionView:
     """The session as seen from inside.
 
-    Handed to every tool invocation (`ToolContext.session`) and every
-    context source (`gather(session)`). Facets, not internals.
+    Handed to every tool invocation (`ToolContext.session`) and to the
+    prompt's built-in variables. Facets, not internals.
 
     The pair worth keeping straight:
 
@@ -105,8 +106,10 @@ class SessionView:
         workspace: Workspace | None = None,
         state_dir: Path | None = None,
         wakeup: WakeupFacet | None = None,
+        variables: "Mapping[str, Value] | None" = None,
     ) -> None:
         self._scope = scope
+        self._variables = MappingProxyType(dict(variables or {}))
         self._session_id = session_id
         self._workspace = workspace if workspace is not None else Workspace()
         # None ⇒ unrecorded: state_dir lazily mints a tempdir on first use.
@@ -118,6 +121,13 @@ class SessionView:
     def id(self) -> str | None:
         """This session's id, or None for a bare (unrecorded) context."""
         return self._session_id
+
+    @property
+    def variables(self) -> "Mapping[str, Value]":
+        """The host's variables, given when the session was created,
+        read-only. A sub-agent's view has none unless its tool passes them
+        on."""
+        return self._variables
 
     @property
     def workspace(self) -> Workspace:

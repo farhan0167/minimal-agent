@@ -79,7 +79,7 @@ from minimal_agent.tools.builtin import ReadFile, Grep, RunShell
 | `minimal_agent.llm` | `ReasoningConfig`, `StreamChunk`, `LLMTool`, content parts (`TextPart`, `ImagePart`, …) |
 | `minimal_agent.tools.builtin` | Every built-in tool and its input schema |
 | `minimal_agent.audit` | Session introspection — `session_runs`, `reconstruct_call`, `read_events`, … (see [Observability](#observability)) |
-| `minimal_agent.context_sources` | The `ContextSource` protocol, `Placement`, and the built-in sources |
+| `minimal_agent.prompt` | `Value`, the type of a prompt template's variables (see [System Prompt](#system-prompt)) |
 | `minimal_agent.agent` | `SessionConfigMismatchError`, `MessageStore`, `MessageQueue`, and the scope internals |
 | `minimal_agent.sessions` | `SessionClient`, `LocalInbox`, `LocalWorker`, `MemoryFeed` — hosting agents (see [Hosting agents](#hosting-agents)) |
 
@@ -305,7 +305,7 @@ asyncio.run(main())
 
 | Method | Use it for |
 |---|---|
-| `create(agent_name)` | Start a session on a registered agent; returns its id |
+| `create(agent_name, variables=...)` | Start a session on a registered agent, with values for its prompt template (see [System Prompt](#system-prompt)); returns its id |
 | `send(session_id, content)` | A message from a person. Mid-run, the agent sees it after its current tool calls |
 | `notify(session_id, text)` | Something that happened outside (CI, a payment). Tagged so the model knows no person wrote it; waits for the current run |
 | `remind(session_id, text, at=)` | Delivered at a set time (timezone-aware), tagged as a reminder |
@@ -330,17 +330,22 @@ asyncio.run(main())
 Give a hosted agent the `Sleep` and `CancelSleep` tools and it can wait on something slow, such as CI or a deploy, then carry on by itself. In hello.py above, give the agent the tools:
 
 ```python
-from minimal_agent.tools.builtin import CancelSleep, Sleep
+from minimal_agent.tools.builtin import CancelSleep, CurrentTime, Sleep
 
 agents = {
-    "support": Agent(llm, tools=[Sleep(), CancelSleep()], prompt="You answer support questions."),
+    "support": Agent(
+        llm,
+        tools=[CurrentTime(), Sleep(), CancelSleep()],
+        prompt="You answer support questions.",
+    ),
 }
 ```
 
 `sleep` books a wake-up, either an exact time (`until`, ISO 8601 with a timezone) or a wait of 30 seconds to a day (`seconds`), plus a note for later. The model sends both fields and sets the unused one to `null`. The run then ends with status `suspended`; nothing waits in the worker. When the wake-up is due, the agent runs again and gets its note back as a reminder.
 
 - A session has one wake-up. Sleeping again moves it. `cancel_sleep` or `stop()` cancels it. A message from the user keeps it.
-- Each run, the agent is told the time now and about its booked wake-up, so it can write an exact time and drop a wake-up it no longer needs.
+- `current_time` gives the date and time now, with the day of the week, in any time zone. Give it to an agent that sleeps, so it can work out an exact time such as "Friday at 9".
+- The `sleep` call and its result stay in the conversation, so the agent can see the wake-up it booked and cancel it when it no longer needs it.
 - `pending()` lists the wake-up as a reminder with `slot="sleep"`; `cancel()` on its id cancels it.
 - Only a worker can resume a session later. Under `agent.run()` alone, in the CLI, or in a sub-agent, `sleep` returns a tool error.
 
@@ -532,7 +537,7 @@ The agent owns its **identity** — the same agent instance can drive many sessi
 
 ### Session
 
-A `Session` is a single conversation. It holds the message history and metadata (model, backend, timestamps, token usage). Sessions are created with `agent.create_session()` and resumed with `agent.load_session()` — the factories stamp the agent's identity onto the session, so the prompt, settings, and context sources are always consistent.
+A `Session` is a single conversation. It holds the message history and metadata (model, backend, timestamps, token usage). Sessions are created with `agent.create_session()` and resumed with `agent.load_session()` — the factories stamp the agent's identity onto the session, so the prompt template and settings are always consistent. `create_session(variables={...})` gives the session its own values for the template (see [System Prompt](#system-prompt)).
 
 Where sessions live — and how they're recorded — is a `SessionManager`. A default one records under `.minimal_agent/sessions/`; construct one only to change policy:
 
@@ -548,13 +553,13 @@ Every session records itself as it runs: the transcript (`messages.jsonl`), a ti
 
 ### Context
 
-`Context` is the agent's view of the conversation. It wraps a `MessageStore` (append-only message log) with the system prompt and a projection strategy. Each LLM call goes through `context.assemble()`, which prepends the system prompt, projects the history, and injects fresh content from any RUN/CALL-placed context sources — without ever writing that content to the transcript. `get_messages()` returns the clean conversation (no injected blocks, no I/O), which is what UIs should render.
+`Context` is the agent's view of the conversation. It wraps a `MessageStore` (append-only message log) with the session's prompt and a projection strategy. Each LLM call goes through `context.assemble()`, which prepends the prompt and projects the history. Nothing else is added: the model sees the messages as stored, so its input only grows at the end, which is what prompt caching needs. The prompt is rendered from the agent's template at the start of the session's first run (see [System Prompt](#system-prompt)); `get_messages()` is the same list without any I/O.
 
 The **projection** is the seam between the two: the store is the durable transcript, and `context.project()` decides which of it the model actually sees. It returns everything by default. `CompactingContext` summarizes the older part of a long session and sends the summary in its place; or subclass `Context`, override `project()`, and hand the class to the agent to shape history yourself — a sliding window, a token budget, tool-result decay. See [Manage the context window](#6-manage-the-context-window).
 
 ### Session view
 
-`SessionView` is the session as seen *from inside* — the handle every tool invocation (`ctx.session`) and every context-source `gather(session)` receives. Its facets:
+`SessionView` is the session as seen *from inside* — the handle every tool invocation (`ctx.session`) receives, and the prompt's built-in variables are gathered from. Its facets:
 
 | Facet | What it is |
 |---|---|
@@ -563,9 +568,10 @@ The **projection** is the seam between the two: the store is the durable transcr
 | `session.transcript` | The conversation so far, read-only, with a `tool_calls(name=...)` helper |
 | `session.events` | The session's event emitter — fire-and-forget, lands in `events.jsonl` |
 | `session.id` | The session's id (`None` for a bare, unrecorded `Context`) |
+| `session.variables` | The host's variables for the session, read-only (see [System Prompt](#system-prompt)) |
 | `session.spawn(...)` | Open a recorded child scope for a nested agent (see [Scope](#scope), next) |
 
-Everything session-specific reaches a tool or source through the view, per call — never through its constructor. That's what makes tools and sources stateless objects: one instance safely serves every session its agent runs, even concurrently. An unrecorded `Context()` still gets a fully functional view (tempdir-backed `state_dir`, empty transcript), so the same code runs everywhere — it just doesn't persist.
+Everything session-specific reaches a tool through the view, per call — never through its constructor. That's what makes tools stateless objects: one instance safely serves every session its agent runs, even concurrently. An unrecorded `Context()` still gets a fully functional view (tempdir-backed `state_dir`, empty transcript), so the same code runs everywhere — it just doesn't persist.
 
 ### Scope
 
@@ -729,7 +735,7 @@ async def invoke(self, args, ctx: ToolContext) -> str:
     ) as scope:
         # the scope builds the sub-agent's context: its conversation and
         # events record into the child's own directory, never the parent's
-        context = scope.new_context(behavior_prompt=...)
+        context = scope.new_context(prompt=my_agent.template)
         context.add(Message(role=Role.USER, content=args.task))
         async for msg in my_agent.run(context):
             ...
@@ -798,7 +804,7 @@ Sessions record what happens as they run — no wiring needed. Everything that h
         └── calls.jsonl      # its own call audit
 ```
 
-`events.jsonl` answers *"what happened, when?"* — a run started, a call took 2.7s and used 876 tokens, a tool was denied after 8 seconds of deliberation, a sub-agent was spawned and completed. `calls.jsonl` + `blobs/` answer *"what exactly did the model see?"* — every call's full input (system prompt, projected messages, injected live blocks, tool schemas) is reconstructible, byte-exactly, from the session directory alone. Both guarantees hold for every agent in the tree: a sub-agent's record is the same shape as the main agent's, just one directory down.
+`events.jsonl` answers *"what happened, when?"* — a run started, a call took 2.7s and used 876 tokens, a tool was denied after 8 seconds of deliberation, a sub-agent was spawned and completed. `calls.jsonl` + `blobs/` answer *"what exactly did the model see?"* — every call's full input (system prompt, projected messages, tool schemas) is reconstructible, byte-exactly, from the session directory alone. Both guarantees hold for every agent in the tree: a sub-agent's record is the same shape as the main agent's, just one directory down.
 
 Read it back with the audit API:
 
@@ -843,11 +849,56 @@ Recording is fire-and-forget — it can never fail or slow a run — and a bare 
 
 ### System Prompt
 
-The system prompt has two layers: a **behavior prompt** (markdown that defines the agent's personality — you just pass a markdown file or string) and **context blocks** from SESSION-placed context sources (the `<workspace>` metadata block first, the rest labeled as a session-start snapshot). The session's `Context` assembles it lazily — sources are gathered at the session's first LLM call, then cached for the session's lifetime. Volatile state like git status doesn't live here: it rides the message list, refreshed each run (see [Write a custom context source](#4-write-a-custom-context-source)).
+The prompt is a [Jinja](https://jinja.palletsprojects.com/) template, rendered once per session. Everything that happens after that is a message in the history. A plain markdown file is a valid template: it renders as written.
+
+The template renders with two kinds of variables:
+
+- **The host's variables**, given when the session is created and saved with it: `agent.create_session(variables={"plan": "pro"})`, `client.create("support", variables=...)` or `POST /api/sessions` with `{"variables": {...}}`. They must be plain data: text, numbers, true/false, null, and lists and dicts of those.
+- **Built-in variables**, gathered from the session by the framework:
+
+| Variable | What it holds |
+|---|---|
+| `workspace` | `{"root", "platform", "date", "is_git", "has_files"}`: where the agent acts. `root` and `platform` are `None` without a shell |
+| `agents_md` | `AGENTS.md` at the root of the session's files, with `@path` lines replaced by that file. `""` without one |
+| `git_status` | `{"branch", "status": [...], "more", "commits": [...]}`, as of the session's start. `{}` outside a git repo |
+| `directory_tree` | A file tree of the shell's root, 3 levels deep, up to 200 lines |
+| `skills` | `[{"name", "description"}, ...]` for the agent's skills (see [Skills](#skills)) |
+
+Each built-in has a **partial** that formats it the default way, and renders nothing when it's empty:
+
+```markdown
+{# support.md #}
+You are the support assistant for Acme's customer portal.
+{% include "returns.md" %}
+{% if plan == "enterprise" %}{% include "enterprise_sla.md" %}{% endif %}
+
+{% include "builtin/workspace.md" %}
+{% include "builtin/agents_md.md" %}
+```
+
+Includes come from the template's own folder, and `builtin/...` names the framework's partials (`workspace`, `agents_md`, `git_status`, `directory_tree`, `skills`). The agent gathers only the built-ins its template uses, so a template without `git_status` never runs git. The default prompt ([agent/defaults/behavior.md](src/minimal_agent/agent/defaults/behavior.md)) is the software engineer plus all five partials; copy it to start your own.
+
+Rules worth knowing:
+
+- **A name the template uses but nobody gave fails the session's first run**, naming it, rather than rendering as nothing. For an optional host variable, write `{% if locale is defined %}`.
+- **Text in variables is inserted as text, never rendered.** An `AGENTS.md` containing `{{ }}` is safe.
+- **Block tags leave no blank lines** (Jinja's `trim_blocks` and `lstrip_blocks` are on), so `{% if %}` can go on a line of its own. Write literal braces inside `{% raw %}...{% endraw %}`.
+- **Put fixed text first and per-session text last.** Sessions then share the longest identical beginning, which providers cache.
+- **The prompt doesn't change mid-session.** For something that happens later, add a message instead, such as `client.notify(session_id, "The user upgraded to enterprise.")`. After a compaction the next run renders it again, picking up changes to AGENTS.md and the rest, since compaction breaks the cache anyway.
+- **A resumed session reuses the prompt it rendered**, as long as the agent's template is the same. A new template is rendered at the next run.
+
+To see what a session would get without starting one:
+
+```bash
+minimal-agent render support.md --var plan=enterprise --workspace .
+minimal-agent render --workspace .   # the default prompt
+```
+
+It prints the rendered prompt, then says on stderr which built-ins it gathered and which names the template uses that weren't given.
 
 ### Skills
 
-Skills are reusable prompt templates stored as markdown files on disk. Instead of baking every specialized instruction into the system prompt, you write a `SKILL.md` per task (e.g. "create a git commit", "review a PR") and the agent loads it on demand.
+Skills are reusable prompts stored as markdown files on disk. Instead of baking every specialized instruction into the system prompt, you write a `SKILL.md` per task (e.g. "create a git commit", "review a PR") and the agent loads it on demand.
 
 The model sees a lightweight list of available skills (just names + descriptions) in its system prompt. When one is relevant, it calls the built-in `skill` tool to load the full instructions. This is the same two-phase pattern Anthropic's own agents use — cheap metadata always, expensive prompt only when needed. See the official [Agent Skills Specification](https://agentskills.io/specification) for the file format.
 
@@ -857,9 +908,9 @@ Skills are discovered when you pass `skills_from` to the `Agent`: a folder, such
 
 The default agent is a software engineer, but you can build anything. Here's a code review agent with a custom prompt and no shell access:
 
-### 1. Write a behavior prompt
+### 1. Write the prompt
 
-Create a markdown file — no special syntax, just instructions for the LLM.
+Create a markdown file with instructions for the LLM. The include lines at the end give it the workspace and git status (see [System Prompt](#system-prompt)); leave a line out and the model doesn't get that piece.
 
 ```markdown
 <!-- review_agent.md -->
@@ -876,17 +927,19 @@ by finding bugs, suggesting simplifications, and enforcing project conventions.
 
 - Be direct. Say what's wrong, why, and how to fix it.
 - Cite specific line numbers when pointing out issues.
+
+{% include "builtin/workspace.md" %}
+{% include "builtin/git_status.md" %}
 ```
 
 ### 2. Build the agent
 
-Point the agent at your prompt file. Since this isn't a general coding agent, we skip the shell and write tools and explicitly choose our context sources.
+Point the agent at your prompt file. Since this isn't a general coding agent, we skip the shell and write tools.
 
 ```python
 from pathlib import Path
 
 from minimal_agent import LLM, Agent, LocalFiles, LocalShell
-from minimal_agent.context_sources import GitStatusSource
 from minimal_agent.tools.builtin import Glob, Grep, ReadFile
 
 
@@ -897,15 +950,14 @@ agent = Agent(
     llm=llm,
     tools=[ReadFile(), Grep(), Glob()],
     prompt=Path("review_agent.md"),
-    context_sources=[GitStatusSource()],  # git status but no directory tree
     files=LocalFiles(workspace),
     shell=LocalShell(workspace),
 )
 ```
 
-`GitStatusSource` runs git in the session's shell. Without `RunShell`, the model itself can't run commands.
+The `git_status` built-in runs git in the session's shell. Without `RunShell`, the model itself can't run commands. Git status is a snapshot from the start of the session; the partial says so, and the model checks the current state with its tools when it matters.
 
-When you pass a custom `prompt`, context sources default to empty — you opt in to exactly what's relevant. The default agent (no `prompt` arg) auto-includes `GitStatusSource` and `DirectoryTreeSource`. `GitStatusSource` is RUN-placed, so the model sees the working tree as of the current turn rather than a snapshot frozen at session start.
+Run `minimal-agent render review_agent.md --workspace .` to see the prompt a session would get.
 
 ### 3. Write a custom tool
 
@@ -944,59 +996,35 @@ The `input_schema` docstring becomes the tool description the LLM sees. Field de
 
 `ctx.session` is the [session view](#session-view) — read the conversation so far (`ctx.session.transcript`), remember things across calls and runs (`ctx.session.state_dir`), or spawn a recorded sub-agent (`ctx.session.spawn(...)`). Keep session state out of your tool's constructor: one tool instance serves every session its agent runs.
 
-### 4. Write a custom context source
+### 4. Give each session its own variables
 
-Context sources gather dynamic information about the environment. Any object with a `name` property and an async `gather()` method works — no base class needed. `gather()` receives the [session view](#session-view): most sources only need `session.files` or `session.shell`, but the transcript and the per-session `session.state_dir` are right there when a source needs to read what a tool has written.
+One agent can serve many users, each with a prompt of their own. Pass the values when the session is created; they're saved with it, so a resumed session renders the same prompt.
 
-```python
-from minimal_agent import SessionView
+```markdown
+{# assistant.md #}
+You are the assistant for Acme's customer portal.
+{% include "policies.md" %}
+{% if role == "admin" %}{% include "admin_guide.md" %}{% endif %}
+{% if locale is defined %}Answer in {{ locale }}.{% endif %}
 
-
-class PackageJsonSource:
-    """Injects package.json contents into the system prompt."""
-
-    @property
-    def name(self) -> str:
-        return "packageJson"
-
-    async def gather(self, session: SessionView) -> str | None:
-        if session.files is None or await session.files.info("package.json") is None:
-            return None
-        return (await session.files.read("package.json")).decode()
+<user>
+Plan: {{ plan }}
+</user>
 ```
 
-Pass it to the agent:
-
 ```python
-agent = Agent(
-    llm=llm,
-    tools=[...],
-    context_sources=[PackageJsonSource(), GitStatusSource()],
-    files=LocalFiles(workspace),
-    shell=LocalShell(workspace),
-)
+session = await agent.create_session(variables={"role": "admin", "plan": "pro"})
+# or, hosted:
+session_id = await app.client.create("assistant", variables={"role": "admin", "plan": "pro"})
 ```
 
-The gathered content is wrapped as `<context name="packageJson">...</context>`. Where and when it's gathered is declared on the source itself, via an optional class-level `placement` (from `minimal_agent.context_sources`):
+Tools read them as `ctx.session.variables`. Three things to keep in mind:
 
-| `placement` | Gathered | Lands |
-|---|---|---|
-| `Placement.SESSION` (default) | Once, at the session's first LLM call | System prompt, labeled as a snapshot |
-| `Placement.RUN` | Once per `agent.run()` | Merged into that run's user message |
-| `Placement.CALL` | Before every LLM call | Trailing message, refreshed each call |
+- **The prompt is not access control.** "Only admins may issue refunds" doesn't stop a non-admin's session from calling the refund tool. Check in the tool or the permission callback.
+- **Text the user controls lands in the system prompt.** Keep it short and in a labeled block like `<user>`, or out of the prompt.
+- **No secrets.** Variables are saved with the session and appear in the prompt, so the model can repeat them. Pass an id the tools can use instead.
 
-Without a `placement` attribute, a source defaults to `Placement.SESSION` — gathered once, baked into the prompt. Declare `Placement.RUN` for state that changes between user turns (this is what the built-in `GitStatusSource` does); reserve `Placement.CALL` for state that must track the agent's own mid-run side effects — its content can never be prefix-cached, so it's re-sent on every call:
-
-```python
-from minimal_agent.context_sources import Placement
-
-
-class PackageJsonSource:
-    placement = Placement.RUN  # re-gathered at the start of each run
-    ...
-```
-
-RUN/CALL content is injected at LLM-call time and never written to the session transcript. It reaches the conversation only for sessions created through `agent.create_session()` / `agent.load_session()`, which wire the agent's live sources into the session's `Context`.
+A built-in's name (`workspace`, `skills`, ...) can't be used for a host variable, and a value that isn't plain data is refused when the session is created.
 
 ### 5. Write a skill
 
@@ -1043,7 +1071,7 @@ agent = Agent(
 )
 ```
 
-The agent scans for skills once at construction, registers the built-in `skill` tool, and injects the skill list into the system prompt as a `<context name="availableSkills">` block. Without `skills_from`, the agent has no skills.
+The agent scans for skills once at construction, registers the built-in `skill` tool, and gives the skill list to the prompt as the `skills` variable. `{% include "builtin/skills.md" %}` places it as a `<skills>` block; a template that doesn't use `skills` gets that block at the end. Without `skills_from`, the agent has no skills.
 
 #### How the model uses a skill
 
@@ -1138,3 +1166,12 @@ A projection that **rewrites or synthesizes** messages (a summary it makes up on
 The Context class is persisted in `session.json` and validated on resume. Loading a `WindowedContext` session with a plain `Context` raises `SessionConfigMismatchError` — otherwise you'd silently ship the entire transcript to the model (a context blowout and a cost spike), and the reverse would silently truncate history you believe is live.
 
 The check compares the class's import path, so it catches a *swap*, not an *edit*: renaming or moving your Context class orphans its existing sessions (loudly), and changing the body of `project()` in place is invisible to it.
+## Upgrading from 0.5
+
+The prompt is now a template (see [System Prompt](#system-prompt)).
+
+- **A custom prompt gets only what it includes.** Add `{% include "builtin/workspace.md" %}` and `{% include "builtin/agents_md.md" %}` to give it the workspace and AGENTS.md; `git_status`, `directory_tree` and `skills` have partials too. The default prompt is unchanged in what it gives the model.
+- **Git status and AGENTS.md are now part of the system prompt, as of the session's start**, instead of fresh each run. They're read again after a compaction. Tell a session about a change with `client.notify()`, or let the model check with its tools.
+- **The agent isn't told the time each run any more.** Give an agent that sleeps the `CurrentTime` tool.
+- **Prompt text is read as a template**, so `{{`, `{%` and `{#` in a prompt need `{% raw %}...{% endraw %}`.
+- **Saved sessions keep working.** Their transcripts never held injected blocks; a session from 0.5 renders the prompt at its next run, and its old calls still rebuild in the audit.

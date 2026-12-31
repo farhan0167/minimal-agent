@@ -1,147 +1,61 @@
-"""Context — composes a MessageStore with a behavior prompt and projection strategy.
+"""Context — composes a MessageStore with the agent's prompt and a projection
+strategy.
 
 The Agent interacts with the conversation exclusively through this class.
 Storage is append-only; projection is where shaping lives.
 
-Context is the single assembly point for what the LLM sees, across all
-three gathering cadences: SESSION sources gather once at the first
-`assemble()` (cached for the context's lifetime, rendered into the system
-message together with the static behavior prompt), while live (RUN/CALL-
-placed) sources are injected into the message list per the merge rule
-below. Injected content is never persisted — the store only ever holds
-real conversation.
+The prompt is a template, rendered once per session (see
+`ensure_prompt_rendered`). Everything else the model sees is in the store,
+so every call can be rebuilt from the store's ranges and the prompt.
 """
 
-import logging
+from collections.abc import Mapping
 
-from ..context_sources import (
-    ContextSource,
-    Placement,
-    build_context_blocks,
-    source_placement,
-    source_tag,
-)
-from ..events import (
-    CallRequest,
-    EventEmitter,
-    InjectedBlock,
-    ProjectionEntry,
-    SourceFailed,
-    hash_messages,
-)
+from ..events import CallRequest, EventEmitter, ProjectionEntry, hash_messages
 from ..llm.llm import LLM
-from ..llm.types import Message, Role, TextPart, Usage
+from ..llm.types import Message, Role, Usage
+from ..prompt import Value
+from ..prompt.template import PromptTemplate
 from .message_store import MessageStore
 from .meta import LastCall
 from .scope import NullScope, Scope
 from .view import SessionView
 from .workspace import Workspace
 
-logger = logging.getLogger(__name__)
-
-# Prompt-baked context blocks are gathered once, at the context's first
-# use — the preamble says so, so the model re-checks state instead of
-# trusting a stale snapshot.
-SNAPSHOT_PREAMBLE = (
-    "As you answer the user's questions, "
-    "you can use the following context.\n"
-    "Note: these blocks are a snapshot taken at first use and do not\n"
-    "update — use your tools to check current state when it matters:"
-)
-
-# Sentinel distinguishing "SESSION sources not gathered yet" from
-# "gathered, nothing to contribute" (None is a valid gathered result).
-_UNGATHERED = object()
-
-
-# Framing appended after injected blocks so the model knows the harness —
-# not the user — put them there, and that they beat any prompt snapshots.
-_MERGED_FRAMING = (
-    "<system-reminder>\n"
-    "The tagged blocks above were gathered fresh by the harness at the "
-    "start of\nthis turn — they are not part of the user's message, and "
-    "they supersede any\nsnapshots in the system prompt.\n"
-    "</system-reminder>"
-)
-_CARRIER_FRAMING = (
-    "<system-reminder>\n"
-    "The tagged blocks above were gathered fresh by the harness for this "
-    "model\ncall — they are not part of the conversation, and they "
-    "supersede any\nsnapshots in the system prompt.\n"
-    "</system-reminder>"
-)
-
-
-class _SafeSource:
-    """Wraps a live source so a raising gather() degrades to None.
-
-    A live-source failure happens mid-run, possibly after tools already
-    mutated the world — a transient error (e.g. git index.lock contention)
-    must not kill the run. SESSION gathering keeps its fail-fast behavior;
-    this wrapper is only used on the message channel.
-    """
-
-    def __init__(self, src: ContextSource, events: EventEmitter) -> None:
-        self._src = src
-        self._events = events
-        self.name = src.name
-        self.tag = source_tag(src)
-
-    async def gather(self, session: SessionView) -> str | None:
-        try:
-            return await self._src.gather(session)
-        except Exception as e:
-            # Type name only — exception messages can carry paths/secrets.
-            self._events.emit(SourceFailed(source=self.name, error=type(e).__name__))
-            logger.debug(
-                "live source %r failed to gather; skipping",
-                self.name,
-                exc_info=True,
-            )
-            return None
-
 
 class Context:
     def __init__(
         self,
         *,
-        behavior_prompt: str | None = None,
+        prompt: PromptTemplate | str | None = None,
+        variables: Mapping[str, Value] | None = None,
         scope: Scope | None = None,
-        context_sources: list[ContextSource] | None = None,
         workspace: Workspace | None = None,
         session: SessionView | None = None,
     ) -> None:
+        """prompt is the template rendered into the system message; text is
+        a template too. variables are the host's, rendered with it."""
         # The scope supplies both storage and the event seam. A bare
         # Context gets a NullScope: in-memory store, zero-sink emitter —
         # byte-identical behavior, nothing recorded.
         self._scope: Scope = scope if scope is not None else NullScope()
         self._store = self._scope.store
-        self._behavior_prompt = behavior_prompt
-        # The inside view of this session, handed to every tool call and
-        # every gather. Normally minted by Scope.new_context(), which knows
-        # the session id and state dir; a bare Context() builds the degraded
-        # one (no session id, tempdir state) from its NullScope.
+        self._template = PromptTemplate(prompt) if isinstance(prompt, str) else prompt
+        self._variables = dict(variables or {})
+        # The inside view of this session, handed to every tool call.
+        # Normally minted by Scope.new_context(), which knows the session id
+        # and state dir; a bare Context() builds the degraded one (no
+        # session id, tempdir state) from its NullScope.
         self._session = (
             session
             if session is not None
-            else SessionView(scope=self._scope, workspace=workspace)
+            else SessionView(
+                scope=self._scope, workspace=workspace, variables=self._variables
+            )
         )
-        sources = list(context_sources) if context_sources else []
-        self._session_sources = [
-            s for s in sources if source_placement(s) is Placement.SESSION
-        ]
-        self._run_sources = [s for s in sources if source_placement(s) is Placement.RUN]
-        self._call_sources = [
-            s for s in sources if source_placement(s) is Placement.CALL
-        ]
-        # Cached SESSION blocks — the snapshot, taken at the first
-        # ensure_session_gathered() and immutable thereafter.
-        self._session_blocks: object = _UNGATHERED
-        # Cached RUN blocks for the current run. The (blocks, gathered)
-        # pair distinguishes "not gathered yet" from "gathered, nothing
-        # to inject".
-        self._run_blocks: str | None = None
-        self._run_gathered = False
+        self._prompt: str | None = None
+        self._rendered = False
+        self._render_again = False
 
     def add(self, msg: Message) -> None:
         """Append a message to the conversation."""
@@ -160,21 +74,24 @@ class Context:
     @property
     def session(self) -> SessionView:
         """This session as seen from inside — the handle every tool call
-        and every gather receives. One per Context, for its lifetime."""
+        receives. One per Context, for its lifetime."""
         return self._session
 
     @property
+    def template(self) -> PromptTemplate | None:
+        """The template the prompt is rendered from."""
+        return self._template
+
+    @property
+    def variables(self) -> Mapping[str, Value]:
+        """The host's variables the prompt is rendered with."""
+        return self._variables
+
+    @property
     def system_prompt(self) -> str | None:
-        """The stable system-prompt layer (behavior prompt + SESSION blocks),
-        rendered from the cache. Its value changes exactly once — at the
-        first ensure_session_gathered(); before that it is the behavior
-        prompt alone. The Agent reads this to stamp it onto run.start as a
-        run-level fact (after awaiting the ensure, so the event is
-        truthful); the volatile layer (live injected blocks) is recorded
-        separately as injected_run / injected_call."""
-        blocks = None if self._session_blocks is _UNGATHERED else self._session_blocks
-        parts = [p for p in (self._behavior_prompt, blocks) if p is not None]
-        return "\n\n".join(parts) if parts else None
+        """The rendered prompt, None before the first render or without a
+        prompt. Agent.run() stamps it onto run.start after rendering."""
+        return self._prompt or None
 
     @property
     def events(self) -> EventEmitter:
@@ -182,17 +99,12 @@ class Context:
         return self._scope.events
 
     def get_messages(self) -> list[Message]:
-        """Project the stored messages into what the LLM should see this turn.
+        """Project the stored messages into what the LLM should see this turn:
+        the rendered prompt as the system message, then project().
 
-        Assembles the message list fresh each call:
-        1. Prepend system prompt if set.
-        2. Apply the projection strategy to stored messages.
-
-        The default projection returns all stored messages unmodified.
-        Sync and pure — no I/O, no gathering, no injected blocks — so
-        UIs, tests, and debuggers can call it at any frequency. The
-        system message renders from the SESSION cache: before the first
-        gather it carries the behavior prompt alone.
+        Sync and pure — no I/O, no rendering — so UIs, tests, and debuggers
+        can call it at any frequency. Before the first render there is no
+        system message.
         """
         return self._with_system(self.project())
 
@@ -205,114 +117,54 @@ class Context:
         msgs.extend(projected)
         return msgs
 
-    def begin_run(self) -> None:
-        """Mark a run boundary.
+    async def ensure_prompt_rendered(self) -> None:
+        """Render the prompt if it hasn't been rendered or restored, or if a
+        compaction asked for it (render_again()).
 
-        Clears the cached RUN content so the next assemble() re-gathers
-        it. Sync, no I/O — all gathering stays in assemble(). A context
-        whose begin_run() is never called still degrades sanely: the
-        first assemble() finds no cached RUN content and gathers then.
+        Agent.run() calls this at the start of each run, before run.start,
+        so the prompt stays the same for the whole run and run.start records
+        the one every call of the run saw. A template error propagates: a
+        broken template fails the first run loudly. Nothing is kept until
+        the render completes, so a failed render is tried again next time.
         """
-        self._run_blocks = None
-        self._run_gathered = False
-
-    async def ensure_session_gathered(self) -> None:
-        """Idempotent first-gather of SESSION sources into the per-context
-        cache — the snapshot moment. Called by Agent.run() before emitting
-        RunStart (so the trace records the real rendered prompt) and by
-        assemble() (so contexts driven without Agent.run() self-heal).
-        Doubles as the host-facing preview trigger: await it, then read
-        the sync `system_prompt` property.
-
-        Fail-fast: a raising SESSION source propagates (unlike the live
-        channels, where _SafeSource degrades a failure to None) — a
-        broken source fails the first run loudly rather than silently
-        shipping a degraded prompt. The cache is assigned only after the
-        awaited gather completes, so a failed or cancelled first gather
-        leaves it ungathered and the next call retries.
-        """
-        if self._session_blocks is not _UNGATHERED:
+        if self._rendered and not self._render_again:
             return
-        if not self._session_sources:
-            self._session_blocks = None
-            return
-        self._session_blocks = await build_context_blocks(
-            self._session_sources,
-            self._session,
-            preamble=SNAPSHOT_PREAMBLE,
-        )
+        if self._template is not None:
+            self._prompt = await self._template.render(self._session, self._variables)
+        self._rendered = True
+        self._render_again = False
+
+    def restore_prompt(self, prompt: str) -> None:
+        """Use a prompt rendered earlier, such as the one a resumed session
+        saved, instead of rendering it again."""
+        self._prompt = prompt
+        self._rendered = True
+        self._render_again = False
+
+    def render_again(self) -> None:
+        """Have the next run render the prompt again, picking up changes to
+        what it gathers. CompactingContext calls this after a compaction,
+        which breaks the prompt cache anyway."""
+        self._render_again = True
 
     async def assemble(self, *, llm: LLM | None = None) -> list[Message]:
-        """The full input for one LLM call.
+        """The full input for one LLM call: the system prompt, then the
+        projection.
 
         llm is the run's LLM, for a subclass that calls a model while
         assembling, such as CompactingContext. This class ignores it.
 
-        Ensures the SESSION snapshot exists (a no-op after the first
-        call), then get_messages() plus injected live content, per the
-        merge rule:
-        RUN blocks merge into a copy of the run's (last) user message and
-        stay byte-stable until the next begin_run(); CALL blocks join
-        that merge on the run's first call, and otherwise ride one
-        standalone trailing user carrier. The output never contains two
-        consecutive user-role messages, and never mutates or persists
-        stored Messages — merges are model_copy replacements in the
-        outgoing list only.
-
-        When an emitter is attached, every call emits one call.request
-        event recording what was assembled; without one, behavior is
-        byte-identical to an unrecorded context.
+        Renders the prompt first if it never was, for contexts driven
+        without Agent.run(); it never renders again mid-run. Every call
+        emits one call.request recording what was assembled.
         """
-        await self.ensure_session_gathered()
+        if not self._rendered:
+            await self.ensure_prompt_rendered()
         # project() once: the same list is both sent and audited, so the
         # recorded ranges cannot drift from what the model actually saw.
         projected = self.project()
         msgs = self._with_system(projected)
-        injected_run: InjectedBlock | None = None
-        injected_call: InjectedBlock | None = None
-
-        if self._run_sources or self._call_sources:
-            if self._run_sources and not self._run_gathered:
-                self._run_blocks = await self._gather_blocks(self._run_sources)
-                self._run_gathered = True
-
-            call_blocks: str | None = None
-            if self._call_sources:
-                call_blocks = await self._gather_blocks(self._call_sources)
-
-            user_idx = next(
-                (i for i in range(len(msgs) - 1, -1, -1) if msgs[i].role is Role.USER),
-                None,
-            )
-            if user_idx is None and self._run_blocks:
-                logger.debug("no user message to anchor RUN blocks; skipping this run")
-
-            merged: list[str] = []
-            if user_idx is not None and self._run_blocks:
-                merged.append(self._run_blocks)
-            if call_blocks and user_idx == len(msgs) - 1:
-                # First call of a run: the user message is the tail, so CALL
-                # blocks are exactly as fresh as RUN blocks — merge them too
-                # rather than emit a consecutive user carrier.
-                merged.append(call_blocks)
-                call_blocks = None
-
-            if merged:
-                injected = "\n".join([*merged, _MERGED_FRAMING])
-                msgs[user_idx] = _merge_into_user(msgs[user_idx], injected)
-                # anchor is an index into the *projection*, which is what
-                # audit rebuilds from the recorded ranges: user_idx is a
-                # position in the assembled list, which the system message
-                # (if rendered) shifts by one.
-                offset = 1 if msgs[0].role is Role.SYSTEM else 0
-                injected_run = InjectedBlock(anchor=user_idx - offset, text=injected)
-
-            if call_blocks:
-                carrier = f"{call_blocks}\n{_CARRIER_FRAMING}"
-                msgs.append(Message(role=Role.USER, content=carrier))
-                injected_call = InjectedBlock(anchor=None, text=carrier)
-
-        self._emit_call_request(msgs, projected, injected_run, injected_call)
+        self._emit_call_request(msgs, projected)
         return msgs
 
     def record_usage(self, usage: Usage | None) -> None:
@@ -335,20 +187,12 @@ class Context:
         self,
         msgs: list[Message],
         projected: list[Message],
-        injected_run: InjectedBlock | None,
-        injected_call: InjectedBlock | None,
     ) -> None:
-        """Record the audit payload for one assembled input.
-
-        Every exit of assemble() passes through here — a call with no
-        live injection is still a call the model saw.
-        """
+        """Record the audit payload for one assembled input."""
         self._scope.events.emit(
             CallRequest(
                 projected=self._projection_recipe(projected),
                 store_len=len(self._store),
-                injected_run=injected_run,
-                injected_call=injected_call,
                 assembled_sha256=hash_messages(msgs),
             )
         )
@@ -415,14 +259,6 @@ class Context:
         close_range()
         return entries
 
-    async def _gather_blocks(self, sources: list[ContextSource]) -> str | None:
-        """Gather and format one channel's sources, tolerating failures."""
-        return await build_context_blocks(
-            [_SafeSource(s, self._scope.events) for s in sources],
-            self._session,
-            preamble=None,
-        )
-
     def project(self) -> list[Message]:
         """The projection strategy: the messages the LLM should see.
 
@@ -448,19 +284,3 @@ class Context:
         the bytes of the messages it invents. See _projection_recipe().
         """
         return self._store.messages
-
-
-def _merge_into_user(msg: Message, injected: str) -> Message:
-    """Return a copy of a user message with injected blocks appended.
-
-    Never mutates `msg` — get_messages() shallow-copies the list, so the
-    Message objects are shared with the store; an in-place edit would
-    write injected blocks into the persisted transcript.
-    """
-    if isinstance(msg.content, str):
-        content: str | list = f"{msg.content}\n\n{injected}"
-    elif isinstance(msg.content, list):
-        content = [*msg.content, TextPart(text=injected)]
-    else:
-        content = injected
-    return msg.model_copy(update={"content": content})

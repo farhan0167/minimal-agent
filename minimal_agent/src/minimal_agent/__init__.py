@@ -6,8 +6,8 @@ write a tool (`BaseTool`, `ToolContext`). The submodules hold the full
 surface — `minimal_agent.llm` (message parts, reasoning, streaming),
 `minimal_agent.audit` (session introspection), `minimal_agent.tools.builtin`
 (the tool suite), `minimal_agent.files` and `minimal_agent.shell` (the
-interfaces a session's files and shell implement),
-`minimal_agent.context_sources`.
+interfaces a session's files and shell implement), `minimal_agent.prompt`
+(the type of a prompt's variables).
 """
 
 from typing import TYPE_CHECKING

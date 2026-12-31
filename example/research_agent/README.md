@@ -1,7 +1,7 @@
 # Research Agent
 
 A research agent served in the browser: web search plus read-only file access —
-no writing, no shell. Its behavior prompt ([behavior.md](behavior.md)) shapes it
+no writing, no shell. Its prompt ([behavior.md](behavior.md)) shapes it
 toward finding, corroborating, and citing sources. It also turns on the model's
 **reasoning** ("thinking"), streamed to the chat UI as a collapsible block. The
 whole thing is [main.py](main.py).

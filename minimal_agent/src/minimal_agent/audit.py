@@ -25,10 +25,9 @@ See
 import json
 from dataclasses import dataclass, field
 
-from .agent.context import _merge_into_user
 from .agent.storage import Log, Recording
 from .events import hash_messages
-from .llm.types import Message, Role
+from .llm.types import Message, Role, TextPart
 
 __all__ = [
     # Raw readers — one artifact each, no joining.
@@ -244,10 +243,13 @@ async def _rebuild(
         )
     msgs.extend(await _replay(recording, recipe or [], stored))
 
+    # Records before v4 carry blocks injected into the call: put them back
+    # where they were. Anchors index the projection, so they are
+    # meaningless without it.
     offset = 1 if system_prompt_ref else 0
-    inj_run = record["injected"]["run"]
-    inj_call = record["injected"]["call"]
-    # Anchors index the projection, so they are meaningless without it.
+    injected = record.get("injected") or {}
+    inj_run = injected.get("run")
+    inj_call = injected.get("call")
     if recipe is not None:
         if inj_run:
             i = inj_run["anchor"] + offset
@@ -649,3 +651,15 @@ async def read_agent_meta(recording: Recording) -> dict | None:
     """The `agent.json` for a scope (spawner, task, parentage, timestamps), or
     None at the session root, which has none."""
     return await recording.agent_meta()
+
+
+def _merge_into_user(msg: Message, injected: str) -> Message:
+    """A copy of a user message with injected text appended, the way
+    calls before v4 merged it."""
+    if isinstance(msg.content, str):
+        content: str | list = f"{msg.content}\n\n{injected}"
+    elif isinstance(msg.content, list):
+        content = [*msg.content, TextPart(text=injected)]
+    else:
+        content = injected
+    return msg.model_copy(update={"content": content})

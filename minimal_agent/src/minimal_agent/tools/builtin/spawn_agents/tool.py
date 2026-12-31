@@ -71,7 +71,7 @@ class SpawnAgents(BaseTool[SpawnAgentsInput, str]):
         agent = Agent(
             llm=ctx.llm or self._llm,
             tools=self._resolve_tools(spec.tools),
-            prompt=_SUB_AGENT_PROMPT_PATH.read_text().format(task=spec.task),
+            prompt=_SUB_AGENT_PROMPT_PATH,
             max_turns=spec.max_turns,
         )
 
@@ -80,13 +80,12 @@ class SpawnAgents(BaseTool[SpawnAgentsInput, str]):
             task=spec.task,
             tool_call_id=ctx.tool_call_id,
         ) as scope:
-            # Identity in, no rendered prompt: the child context gathers
-            # the agent's SESSION sources at its first assemble(). The
-            # Context class is the sub-agent's own, not the parent's — the
-            # scope contributes recording, the agent contributes identity.
+            # The sub-agent's own template, without the parent's variables:
+            # it answers the parent, not the user. The Context class is the
+            # sub-agent's own too — the scope contributes recording, the
+            # agent contributes identity.
             context = scope.new_context(
-                behavior_prompt=agent.behavior_prompt,
-                context_sources=agent.context_sources,
+                prompt=agent.template,
                 workspace=ctx.session.workspace,
                 context_cls=agent.context_cls,
             )

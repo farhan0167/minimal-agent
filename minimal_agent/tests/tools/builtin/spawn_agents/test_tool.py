@@ -132,6 +132,22 @@ async def test_single_agent_returns_result():
     assert "[Sub-agent 1:" in result
 
 
+async def test_the_task_is_the_first_message_not_part_of_the_prompt(tmp_path):
+    llm = _make_llm()
+    tool = _make_tool(llm=llm)
+    (tmp_path / "AGENTS.md").write_text("Use tabs.")
+
+    args = SpawnAgentsInput(agents=[SubAgentSpec(task="Write {{ name }} parsing")])
+    await tool.invoke(args, ToolContext(session=bare_view(tmp_path)))
+
+    system, task = llm.generate.call_args.kwargs["messages"]
+    assert system.content.startswith("You are a focused sub-agent.")
+    assert "Use tabs." in system.content
+    assert f"Working directory: {tmp_path}" in system.content
+    assert "{{ name }}" not in system.content
+    assert task.content == "Write {{ name }} parsing"
+
+
 async def test_sub_agents_run_on_the_calling_runs_llm():
     built_with = _make_llm(text="from the tool's own llm")
     runs_on = _make_llm(text="from the session's model")

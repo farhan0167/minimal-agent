@@ -67,7 +67,6 @@ def setup(tmp_path: Path, llm: FakeLLM, context_cls=SmallContext):
         llm,
         tools=[],
         prompt="Test agent.",
-        context_sources=[],
         context_cls=context_cls,
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )

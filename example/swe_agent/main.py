@@ -17,6 +17,7 @@ from minimal_agent import LLM, Agent, App, LocalFiles, LocalShell
 from minimal_agent.tools.builtin import (
     AskUser,
     CancelSleep,
+    CurrentTime,
     EditFile,
     Glob,
     Grep,
@@ -54,6 +55,7 @@ tools = [
     Glob(),
     WebSearch(),
     WebExtract(),
+    CurrentTime(),
     Sleep(),
     CancelSleep(),
     AskUser(),

@@ -20,8 +20,7 @@ from minimal_agent.audit import (
     session_runs,
     single_run,
 )
-from minimal_agent.context_sources import Placement
-from minimal_agent.events import RunEnd, RunEndStatus, RunStart
+from minimal_agent.events import RunEnd, RunEndStatus, RunStart, hash_messages
 from minimal_agent.llm.types import (
     GenerateResponse,
     Message,
@@ -33,31 +32,24 @@ from minimal_agent.tools.base import BaseTool
 from minimal_agent.tools.context import ToolContext
 
 
-class _RunSource:
-    name = "probe"
-    placement = Placement.RUN
-
-    async def gather(self, session) -> str:
-        return "fresh data"
-
-
 async def _session_with_one_call(tmp_path, **create_overrides):
     """A session with one recorded call, framed by a real run (run.start emits
     the fingerprint that reconstruction joins to)."""
     defaults = dict(
         model="test-model",
         backend="openai",
-        behavior_prompt="you are helpful",
+        prompt="you are helpful",
     )
     defaults.update(create_overrides)
     session = await SessionManager(base_dir=tmp_path).create_session(**defaults)
+    await session.context.ensure_prompt_rendered()
     events = session.context.events
     events.emit(
         RunStart(
             model=defaults["model"],
             backend=defaults["backend"],
             tools_json="[]",
-            system_prompt=defaults["behavior_prompt"],
+            system_prompt=session.context.system_prompt,
             store_len=len(session.context.store),
         )
     )
@@ -68,22 +60,6 @@ async def _session_with_one_call(tmp_path, **create_overrides):
 
 
 async def test_reconstruct_call_matches_assembled_output(tmp_path):
-    session, assembled = await _session_with_one_call(
-        tmp_path, context_sources=[_RunSource()]
-    )
-
-    (record,) = await read_call_records(session.scope.recording)
-    result = await reconstruct_call(session.scope.recording, record["call_id"])
-
-    assert result.messages == assembled
-    assert result.verified
-    assert result.computed_sha256 == result.recorded_sha256
-    # Fingerprint joins from the run record (written at run.start).
-    assert result.model == "test-model"
-    assert result.tools == []
-
-
-async def test_reconstruct_call_without_injection(tmp_path):
     session, assembled = await _session_with_one_call(tmp_path)
 
     (record,) = await read_call_records(session.scope.recording)
@@ -91,8 +67,41 @@ async def test_reconstruct_call_without_injection(tmp_path):
 
     assert result.messages == assembled
     assert result.verified
+    assert result.computed_sha256 == result.recorded_sha256
     assert result.messages[0].role is Role.SYSTEM
     assert result.messages[0].content == "you are helpful"
+    # Fingerprint joins from the run record (written at run.start).
+    assert result.model == "test-model"
+    assert result.tools == []
+
+
+async def test_reconstruct_call_reapplies_blocks_injected_before_v4(tmp_path):
+    session, assembled = await _session_with_one_call(tmp_path)
+    calls = tmp_path / session.session_id / "calls.jsonl"
+    record = json.loads(calls.read_text())
+    block = '<context name="probe">\nfresh data\n</context>'
+    carrier = '<context name="tick">\n1\n</context>'
+    seen = [
+        assembled[0],
+        assembled[1].model_copy(
+            update={"content": f"{assembled[1].content}\n\n{block}"}
+        ),
+        Message(role=Role.USER, content=carrier),
+    ]
+    record |= {
+        "v": 3,
+        "injected": {
+            "run": {"anchor": 0, "text": block},
+            "call": {"anchor": None, "text": carrier},
+        },
+        "assembled_sha256": hash_messages(seen),
+    }
+    calls.write_text(json.dumps(record) + "\n")
+
+    result = await reconstruct_call(session.scope.recording, record["call_id"])
+
+    assert result.messages == seen
+    assert result.verified
 
 
 async def test_reconstruct_unknown_call_id_raises(tmp_path):
@@ -221,7 +230,7 @@ async def test_session_runs_joins_everything(tmp_path):
 async def test_session_runs_degraded_direct_assemble(tmp_path):
     # A host calling assemble() directly, with no run.start ever emitted.
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="you are helpful"
+        model="test-model", backend="openai", prompt="you are helpful"
     )
     session.context.add(Message(role=Role.USER, content="what changed?"))
     await session.context.assemble()
@@ -277,11 +286,12 @@ async def test_reconstruct_carries_fingerprint_and_parsed_tools(tmp_path):
 async def test_reconstruct_call_in_child_scope_resolves_root_blobs(tmp_path):
     """Children share the session root's blobs/ — reconstruction walks up."""
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="root sys"
+        model="test-model", backend="openai", prompt="root sys"
     )
 
     with session.scope.child(spawned_by="t", task="x") as child:
-        ctx = child.new_context(behavior_prompt="child sys")
+        ctx = child.new_context(prompt="child sys")
+        await ctx.ensure_prompt_rendered()
         child.events.emit(
             RunStart(
                 model="test-model",
@@ -306,7 +316,7 @@ async def test_reconstruct_call_in_child_scope_resolves_root_blobs(tmp_path):
 
 async def test_session_runs_surfaces_spawned_agents(tmp_path):
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="sys"
+        model="test-model", backend="openai", prompt="sys"
     )
     scope = session.scope
     scope.events.emit(
@@ -337,7 +347,7 @@ async def test_tool_end_children_surface_in_tool_executions(tmp_path):
     from minimal_agent.events import ToolEnd, ToolStart
 
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="sys"
+        model="test-model", backend="openai", prompt="sys"
     )
     scope = session.scope
     scope.events.emit(
@@ -371,7 +381,7 @@ async def test_single_run_scopes_to_one_run(tmp_path):
     """single_run returns exactly the run asked for, matching what
     session_runs produces for that id — across a session with two runs."""
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="sys"
+        model="test-model", backend="openai", prompt="sys"
     )
     scope = session.scope
 
@@ -401,7 +411,7 @@ async def test_single_run_scopes_to_one_run(tmp_path):
 
 async def test_single_run_unknown_id_returns_none(tmp_path):
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="sys"
+        model="test-model", backend="openai", prompt="sys"
     )
     assert await single_run(session.scope.recording, "r-does-not-exist") is None
 
@@ -410,7 +420,7 @@ async def test_run_summaries_index_matches_session_runs(tmp_path):
     """run_summaries lists exactly the runs single_run can resolve, in order,
     with outcome facts — but without reconstructing any call."""
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="sys"
+        model="test-model", backend="openai", prompt="sys"
     )
     scope = session.scope
     run_ids = []
@@ -445,7 +455,7 @@ async def test_run_summaries_includes_degraded_run(tmp_path):
     """A run recorded without a run frame (direct assemble()) has no
     runs.jsonl row but still shows up in the index with null metadata."""
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="sys"
+        model="test-model", backend="openai", prompt="sys"
     )
     session.context.add(Message(role=Role.USER, content="go"))
     await session.context.assemble()  # no RunStart emitted → degraded run
@@ -461,13 +471,14 @@ async def test_find_agent_scope_resolves_nested_agent_by_id(tmp_path):
     """A spawned agent's scope is findable by id at any depth, and the same
     per-run readers apply to it directly."""
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="test-model", backend="openai", behavior_prompt="root sys"
+        model="test-model", backend="openai", prompt="root sys"
     )
 
     # root → child → grandchild, each recording one run.
     with session.scope.child(spawned_by="t", task="child work") as child:
         with child.child(spawned_by="t", task="grandchild work") as grandchild:
-            ctx = grandchild.new_context(behavior_prompt="gc sys")
+            ctx = grandchild.new_context(prompt="gc sys")
+            await ctx.ensure_prompt_rendered()
             grandchild.events.emit(
                 RunStart(
                     model="test-model",
@@ -558,7 +569,7 @@ async def _session_with_messages(tmp_path, context_cls, n=5):
     session = await SessionManager(base_dir=tmp_path).create_session(
         model="test-model",
         backend="openai",
-        behavior_prompt="you are helpful",
+        prompt="you are helpful",
         context_cls=context_cls,
     )
     events = session.context.events

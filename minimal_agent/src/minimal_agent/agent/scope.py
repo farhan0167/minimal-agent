@@ -31,13 +31,12 @@ trail degrades. See
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from uuid import uuid4
 
-from ..context_sources import ContextSource
 from ..events import (
     AgentEnd,
     AgentEndStatus,
@@ -56,6 +55,8 @@ from .sinks import CallLogSink, RunLogSink, TraceSink
 from .storage import Recording
 
 if TYPE_CHECKING:
+    from ..prompt import Value
+    from ..prompt.template import PromptTemplate
     from .context import Context
     from .wakeup import WakeupFacet
     from .workspace import Workspace
@@ -113,7 +114,8 @@ class ScopeMetaSink:
     includes every nested agent. Accounting is a sink, not a host callback.
 
     Each of this scope's own calls (not its children's) is also reported to
-    the call listeners as a LastCall, before the totals are added to.
+    the call listeners as a LastCall, before the totals are added to, and
+    each of its runs' prompts to the prompt listeners.
     """
 
     def __init__(
@@ -125,11 +127,15 @@ class ScopeMetaSink:
         self._root_totals = root_totals
         self._store_len = 0
         self.call_listeners: list[Callable[[LastCall], None]] = []
+        self.prompt_listeners: list[Callable[[str], None]] = []
 
     def handle(self, envelope: Envelope) -> None:
         if isinstance(envelope.event, RunStart):
             self.model = envelope.event.model
             self.backend = envelope.event.backend
+            if envelope.event.system_prompt is not None:
+                for listener in self.prompt_listeners:
+                    listener(envelope.event.system_prompt)
         elif isinstance(envelope.event, CallRequest):
             self._store_len = envelope.event.store_len
         elif isinstance(envelope.event, CallResponse) and envelope.event.usage:
@@ -154,8 +160,8 @@ class Scope(Protocol):
     def new_context(
         self,
         *,
-        behavior_prompt: str | None = None,
-        context_sources: list[ContextSource] | None = None,
+        prompt: "PromptTemplate | str | None" = None,
+        variables: "Mapping[str, Value] | None" = None,
         workspace: "Workspace | None" = None,
         context_cls: type["Context"] | None = None,
     ) -> "Context": ...
@@ -189,8 +195,8 @@ class NullScope:
     def new_context(
         self,
         *,
-        behavior_prompt: str | None = None,
-        context_sources: list[ContextSource] | None = None,
+        prompt: "PromptTemplate | str | None" = None,
+        variables: "Mapping[str, Value] | None" = None,
         workspace: "Workspace | None" = None,
         context_cls: type["Context"] | None = None,
     ) -> "Context":
@@ -202,11 +208,11 @@ class NullScope:
         # the difference except that nothing durable is written.
         cls = context_cls or Context
         return cls(
-            behavior_prompt=behavior_prompt,
+            prompt=prompt,
+            variables=variables,
             scope=self,
-            context_sources=context_sources,
             workspace=workspace,
-            session=SessionView(scope=self, workspace=workspace),
+            session=SessionView(scope=self, workspace=workspace, variables=variables),
         )
 
     @contextmanager
@@ -268,8 +274,8 @@ class RecordedScope:
     def new_context(
         self,
         *,
-        behavior_prompt: str | None = None,
-        context_sources: list[ContextSource] | None = None,
+        prompt: "PromptTemplate | str | None" = None,
+        variables: "Mapping[str, Value] | None" = None,
         workspace: "Workspace | None" = None,
         context_cls: type["Context"] | None = None,
         wakeup: "WakeupFacet | None" = None,
@@ -283,9 +289,9 @@ class RecordedScope:
         # already is.
         cls = context_cls or Context
         return cls(
-            behavior_prompt=behavior_prompt,
+            prompt=prompt,
+            variables=variables,
             scope=self,
-            context_sources=context_sources,
             workspace=workspace,
             session=SessionView(
                 scope=self,
@@ -293,6 +299,7 @@ class RecordedScope:
                 workspace=workspace,
                 state_dir=self.recording.state_dir(),
                 wakeup=wakeup,
+                variables=variables,
             ),
         )
 
@@ -303,6 +310,11 @@ class RecordedScope:
         """Call fn after each of this scope's own LLM calls that reported
         usage, before the totals' listeners hear of it."""
         self._meta_sink.call_listeners.append(fn)
+
+    def subscribe_prompts(self, fn: Callable[[str], None]) -> None:
+        """Have fn called with the prompt of each run this scope starts
+        (not its children's)."""
+        self._meta_sink.prompt_listeners.append(fn)
 
     async def flush(self) -> None:
         await self.recording.storage.flush()
