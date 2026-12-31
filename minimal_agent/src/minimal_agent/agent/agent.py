@@ -8,7 +8,7 @@ renders its prompt.
 import asyncio
 import json
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
@@ -38,6 +38,7 @@ from ..llm.types import (
     ToolCall,
     Usage,
 )
+from ..prompt import Value
 from ..prompt.built_ins import skills as skills_list
 from ..prompt.template import PromptTemplate
 from ..shell import Shell
@@ -304,6 +305,7 @@ class Agent:
         *,
         backend: str | None = None,
         model: str | None = None,
+        variables: Mapping[str, Value] | None = None,
     ) -> Session:
         """Create a new session carrying this agent's identity.
 
@@ -314,6 +316,11 @@ class Agent:
 
         backend and model, given together, are the model the session starts
         on (see Session.set_model); by default the agent's own LLM.
+
+        variables are the host's, for this session: plain data the prompt
+        template renders with, saved with the session. Raises TypeError or
+        ValueError, naming the variable, for one that isn't plain data or
+        has a built-in's name.
         """
         if (backend is None) != (model is None):
             raise ValueError("backend and model go together")
@@ -321,6 +328,7 @@ class Agent:
             model=model or self._llm.model,
             backend=backend or self._llm.backend,
             prompt=self._template,
+            variables=variables,
             context_cls=self._context_cls,
             workspace=self.workspace,
         )

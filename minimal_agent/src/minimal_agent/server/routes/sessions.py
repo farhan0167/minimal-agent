@@ -55,6 +55,7 @@ async def create_session_route(
             name,
             backend=Backend(start.backend) if start.saved else None,
             model=start.model if start.saved else None,
+            variables=req.variables,
         )
     except UnknownAgentError as e:
         # No name on a multi-agent App is a malformed request; a name that

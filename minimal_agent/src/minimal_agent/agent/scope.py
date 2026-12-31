@@ -212,7 +212,7 @@ class NullScope:
             variables=variables,
             scope=self,
             workspace=workspace,
-            session=SessionView(scope=self, workspace=workspace),
+            session=SessionView(scope=self, workspace=workspace, variables=variables),
         )
 
     @contextmanager
@@ -299,6 +299,7 @@ class RecordedScope:
                 workspace=workspace,
                 state_dir=self.recording.state_dir(),
                 wakeup=wakeup,
+                variables=variables,
             ),
         )
 

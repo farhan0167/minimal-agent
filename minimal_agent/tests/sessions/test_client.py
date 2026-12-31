@@ -163,6 +163,36 @@ async def test_create_without_a_name_uses_the_only_agent(make_setup):
     assert await setup.client.transcript(sid) == []
 
 
+async def test_create_renders_the_prompt_with_the_sessions_variables(tmp_path):
+    llm = ScriptedLLM(["hi", "hello"])
+    agent = Agent(
+        llm,
+        tools=[],
+        prompt="You serve {{ company }}.",
+        session_manager=SessionManager(base_dir=tmp_path / "sessions"),
+    )
+    client, worker = build(tmp_path, {"default": agent})
+
+    acme = await client.create(variables={"company": "Acme"})
+    globex = await client.create(variables={"company": "Globex"})
+    await client.send(acme, "hi")
+    await client.send(globex, "hi")
+    await worker.run_until_idle()
+
+    assert sorted(sent[0].content for sent in llm.sent) == [
+        "You serve Acme.",
+        "You serve Globex.",
+    ]
+    client.inbox.close()
+
+
+async def test_create_refuses_a_built_in_name(make_setup):
+    setup = make_setup()
+
+    with pytest.raises(ValueError, match="'git_status' is a built-in"):
+        await setup.client.create(variables={"git_status": "clean"})
+
+
 async def test_create_needs_a_name_when_several_agents_are_registered(tmp_path):
     llm = ScriptedLLM([])
     agents = {"a": make_agent(tmp_path, llm), "b": make_agent(tmp_path, llm)}

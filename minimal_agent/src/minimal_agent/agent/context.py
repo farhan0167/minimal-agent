@@ -49,7 +49,9 @@ class Context:
         self._session = (
             session
             if session is not None
-            else SessionView(scope=self._scope, workspace=workspace)
+            else SessionView(
+                scope=self._scope, workspace=workspace, variables=self._variables
+            )
         )
         self._prompt: str | None = None
         self._rendered = False

@@ -1,7 +1,7 @@
 """Request/response Pydantic models for the API."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -18,6 +18,14 @@ class CreateSessionRequest(BaseModel):
         description=(
             "Registered agent name to bind the session to. Optional when "
             "exactly one agent is registered."
+        ),
+    )
+    variables: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Values for the agent's prompt template, such as the user's plan "
+            "or language. Saved with the session; the prompt is rendered "
+            "with them."
         ),
     )
 

@@ -1,8 +1,11 @@
 """Which registered agent owns a session, saved with the session in its
 Storage so a later process can load it with the right agent."""
 
+from collections.abc import Mapping
+
 from ..agent import Agent, Session, SessionNotFoundError, Storage
 from ..agent.wakeup import WakeupFacet
+from ..prompt import Value
 
 __all__ = [
     "SessionNotFoundError",
@@ -54,9 +57,12 @@ async def create_session(
     *,
     backend: str | None = None,
     model: str | None = None,
+    variables: Mapping[str, Value] | None = None,
 ) -> tuple[str, Session]:
     name, agent = resolve_agent(agents, agent_name)
-    session = await agent.create_session(backend=backend, model=model)
+    session = await agent.create_session(
+        backend=backend, model=model, variables=variables
+    )
     storage = agent.session_manager.storage
     storage.save_agent_name(session.session_id, name)
     await storage.flush()

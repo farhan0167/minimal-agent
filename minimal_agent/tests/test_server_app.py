@@ -469,6 +469,21 @@ def test_session_lifecycle(tmp_path):
         assert client.delete(f"/api/sessions/{session_id}").status_code == 404
 
 
+def test_create_session_with_variables(tmp_path):
+    agent = Agent(llm=StubLLM("ok"), tools=[], prompt="Plan: {{ plan }}.")
+    app = make_app(tmp_path, agents=agent)
+    with TestClient(app) as client:
+        created = client.post("/api/sessions", json={"variables": {"plan": "pro"}})
+        refused = client.post("/api/sessions", json={"variables": {"skills": []}})
+
+    assert created.status_code == 201
+    manager = agent.session_manager
+    meta = asyncio.run(manager.read_meta(created.json()["session_id"]))
+    assert meta.variables == {"plan": "pro"}
+    assert refused.status_code == 422
+    assert "'skills' is a built-in" in refused.json()["detail"]
+
+
 def test_create_session_unknown_agent(tmp_path):
     app = make_app(tmp_path)
     with TestClient(app) as client:

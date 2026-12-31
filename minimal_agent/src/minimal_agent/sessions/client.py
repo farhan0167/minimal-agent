@@ -1,6 +1,6 @@
 """SessionClient: how your code uses agents that a worker runs."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -8,6 +8,7 @@ from ..agent import Agent
 from ..config import Backend
 from ..llm import BackendUnavailableError, LLMRegistry
 from ..llm.types import ContentPart, Message, ReasoningEffort
+from ..prompt import Value
 from ..tools import PermissionRequest
 from .approvals import ApprovalNotFoundError, awaiting_approval
 from .feed import SessionEvent, SessionFeed, publish_cancelled, publish_queued
@@ -95,14 +96,17 @@ class SessionClient:
         *,
         backend: Backend | None = None,
         model: str | None = None,
+        variables: Mapping[str, Value] | None = None,
     ) -> str:
         """Start a session on the named agent and return its id. The name can
         be left out when only one agent is registered. backend and model,
         given together, are the model it starts on instead of the agent's
-        own; raises BackendUnavailableError for a backend llms can't build."""
+        own; raises BackendUnavailableError for a backend llms can't build.
+        variables are the host's, for this session's prompt (see
+        Agent.create_session)."""
         self._check_backend(backend)
         _, session = await create_session(
-            self.agents, agent_name, backend=backend, model=model
+            self.agents, agent_name, backend=backend, model=model, variables=variables
         )
         return session.session_id
 

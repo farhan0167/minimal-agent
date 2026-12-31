@@ -206,6 +206,15 @@ class TestWiring:
 
         assert seen == [session.context.session]
 
+    async def test_the_view_carries_the_sessions_variables(self, tmp_path):
+        session = await _session(tmp_path, variables={"plan": "pro"})
+
+        variables = session.context.session.variables
+
+        assert variables == {"plan": "pro"}
+        with pytest.raises(TypeError):
+            variables["plan"] = "free"
+
     async def test_one_env_per_context_for_its_lifetime(self, tmp_path):
         ctx = (await _session(tmp_path)).context
         assert ctx.session is ctx.session

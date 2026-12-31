@@ -19,9 +19,10 @@ session-scoped capabilities land here as new fields, additively.
 """
 
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, overload
 
 from ..llm.types import Message, ToolCall
@@ -30,6 +31,7 @@ from .workspace import Workspace
 
 if TYPE_CHECKING:
     from ..files import Files
+    from ..prompt import Value
     from ..shell import Shell
     from .message_store import MessageStore
     from .scope import Scope
@@ -104,8 +106,10 @@ class SessionView:
         workspace: Workspace | None = None,
         state_dir: Path | None = None,
         wakeup: WakeupFacet | None = None,
+        variables: "Mapping[str, Value] | None" = None,
     ) -> None:
         self._scope = scope
+        self._variables = MappingProxyType(dict(variables or {}))
         self._session_id = session_id
         self._workspace = workspace if workspace is not None else Workspace()
         # None ⇒ unrecorded: state_dir lazily mints a tempdir on first use.
@@ -117,6 +121,13 @@ class SessionView:
     def id(self) -> str | None:
         """This session's id, or None for a bare (unrecorded) context."""
         return self._session_id
+
+    @property
+    def variables(self) -> "Mapping[str, Value]":
+        """The host's variables, given when the session was created,
+        read-only. A sub-agent's view has none unless its tool passes them
+        on."""
+        return self._variables
 
     @property
     def workspace(self) -> Workspace:
