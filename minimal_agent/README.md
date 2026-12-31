@@ -1168,12 +1168,10 @@ The Context class is persisted in `session.json` and validated on resume. Loadin
 The check compares the class's import path, so it catches a *swap*, not an *edit*: renaming or moving your Context class orphans its existing sessions (loudly), and changing the body of `project()` in place is invisible to it.
 ## Upgrading from 0.5
 
-Context sources are gone; the prompt is a template (see [System Prompt](#system-prompt)).
+The prompt is now a template (see [System Prompt](#system-prompt)).
 
-- **`Agent(context_sources=...)` and `minimal_agent.context_sources` are removed.** Each built-in source is now a partial you include in the prompt: `GitStatusSource` is `{% include "builtin/git_status.md" %}`, and likewise `workspace`, `agents_md`, `directory_tree` and `skills`.
-- **A custom prompt gets only what it includes.** Before, every agent got the workspace block, and AGENTS.md unless `context_sources` was passed. Add `{% include "builtin/workspace.md" %}` and `{% include "builtin/agents_md.md" %}` to keep them. The default prompt is unchanged in what it gives the model.
+- **A custom prompt gets only what it includes.** Add `{% include "builtin/workspace.md" %}` and `{% include "builtin/agents_md.md" %}` to give it the workspace and AGENTS.md; `git_status`, `directory_tree` and `skills` have partials too. The default prompt is unchanged in what it gives the model.
 - **Git status and AGENTS.md are now part of the system prompt, as of the session's start**, instead of fresh each run. They're read again after a compaction. Tell a session about a change with `client.notify()`, or let the model check with its tools.
 - **The agent isn't told the time each run any more.** Give an agent that sleeps the `CurrentTime` tool.
-- **A custom context source** becomes a host variable (`create_session(variables=...)`), an `@path` import in AGENTS.md, or a tool the model calls.
 - **Prompt text is read as a template**, so `{{`, `{%` and `{#` in a prompt need `{% raw %}...{% endraw %}`.
 - **Saved sessions keep working.** Their transcripts never held injected blocks; a session from 0.5 renders the prompt at its next run, and its old calls still rebuild in the audit.

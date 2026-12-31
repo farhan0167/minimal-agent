@@ -243,8 +243,8 @@ async def _rebuild(
         )
     msgs.extend(await _replay(recording, recipe or [], stored))
 
-    # Records before v4 carry the blocks context sources injected: put them
-    # back where they were. Anchors index the projection, so they are
+    # Records before v4 carry blocks injected into the call: put them back
+    # where they were. Anchors index the projection, so they are
     # meaningless without it.
     offset = 1 if system_prompt_ref else 0
     injected = record.get("injected") or {}
@@ -655,7 +655,7 @@ async def read_agent_meta(recording: Recording) -> dict | None:
 
 def _merge_into_user(msg: Message, injected: str) -> Message:
     """A copy of a user message with injected text appended, the way
-    context sources merged it before v4."""
+    calls before v4 merged it."""
     if isinstance(msg.content, str):
         content: str | list = f"{msg.content}\n\n{injected}"
     elif isinstance(msg.content, list):
