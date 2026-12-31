@@ -10,6 +10,7 @@ rather than by layout:
 """
 
 from .ask_user import AskUnavailable, AskUser, AskUserInput
+from .current_time import CurrentTime, CurrentTimeInput
 from .edit_file import EditFile, EditFileInput
 from .glob import Glob, GlobInput
 from .grep import Grep, GrepInput
@@ -39,6 +40,8 @@ __all__ = [
     "CancelSleepInput",
     "CancelWait",
     "CancelWaitInput",
+    "CurrentTime",
+    "CurrentTimeInput",
     "EditFile",
     "Event",
     "EditFileInput",

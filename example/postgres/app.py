@@ -15,7 +15,14 @@ from pydantic import BaseModel
 
 from minimal_agent import LLM, Agent, App
 from minimal_agent.tools import BaseTool, ToolContext
-from minimal_agent.tools.builtin import CancelSleep, CancelWait, Event, Sleep, WaitFor
+from minimal_agent.tools.builtin import (
+    CancelSleep,
+    CancelWait,
+    CurrentTime,
+    Event,
+    Sleep,
+    WaitFor,
+)
 
 load_dotenv()
 
@@ -122,6 +129,7 @@ agent = Agent(
     llm=llm,
     tools=[
         FetchPage(),
+        CurrentTime(),
         Sleep(),
         CancelSleep(),
         WaitFor([deploys]),
