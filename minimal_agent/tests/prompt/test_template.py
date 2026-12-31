@@ -1,22 +1,15 @@
 """Tests for PromptTemplate and the built-in partials."""
 
 import asyncio
-import re
+import datetime
+import platform
 from pathlib import Path
 
 import pytest
 from jinja2 import TemplateNotFound, UndefinedError
 
-from minimal_agent.context_sources import (
-    AgentsMdSource,
-    DirectoryTreeSource,
-    GitStatusSource,
-    SkillsContextSource,
-    WorkspaceSource,
-)
 from minimal_agent.prompt.built_ins import BUILT_IN
 from minimal_agent.prompt.template import RESERVED, PromptTemplate
-from minimal_agent.skills import SkillMeta, SkillSource
 
 from ..conftest import bare_view
 
@@ -41,12 +34,6 @@ async def _repo(folder: Path) -> None:
             "git", *args, cwd=str(folder), stdout=asyncio.subprocess.PIPE
         )
         await proc.communicate()
-
-
-def _inner(rendered: str, tag: str) -> str:
-    match = re.search(rf"<{tag}>\n(.*)\n</{tag}>", rendered, re.S)
-    assert match is not None, rendered
-    return match.group(1)
 
 
 class TestRender:
@@ -169,8 +156,8 @@ class TestSkills:
 
 
 class TestPartials:
-    """Each partial renders nothing when its variable is empty, and the
-    same lines today's context source gives when it isn't."""
+    """Each partial renders nothing when its variable is empty, and its
+    block when it isn't."""
 
     @pytest.mark.parametrize(
         "partial",
@@ -180,52 +167,84 @@ class TestPartials:
         template = PromptTemplate(f'{{% include "builtin/{partial}.md" %}}')
         assert await template.render(bare_view()) == ""
 
-    async def test_workspace_matches_today(self, tmp_path: Path):
-        view = bare_view(tmp_path)
+    async def test_workspace(self, tmp_path: Path):
         rendered = await PromptTemplate('{% include "builtin/workspace.md" %}').render(
-            view
+            bare_view(tmp_path)
         )
-        assert _inner(rendered, "workspace") == await WorkspaceSource().gather(view)
+        assert rendered == (
+            "<workspace>\n"
+            f"Working directory: {tmp_path}\n"
+            f"Platform: {platform.system().lower()}\n"
+            "File paths: relative to the root of your files, such as notes/todo.md\n"
+            f"Date: {datetime.date.today().isoformat()}\n"
+            "Is git repo: no\n"
+            "</workspace>"
+        )
 
-    async def test_agents_md_matches_today(self, tmp_path: Path):
+    async def test_agents_md(self, tmp_path: Path):
         (tmp_path / "AGENTS.md").write_text("Use tabs.\n\nRun make test.")
-        view = bare_view(tmp_path)
         rendered = await PromptTemplate('{% include "builtin/agents_md.md" %}').render(
-            view
+            bare_view(tmp_path)
         )
-        assert _inner(rendered, "agents_md") == await AgentsMdSource().gather(view)
+        assert rendered == "<agents_md>\nUse tabs.\n\nRun make test.\n</agents_md>"
 
-    async def test_git_status_matches_today(self, tmp_path: Path):
+    async def test_git_status(self, tmp_path: Path):
         await _repo(tmp_path)
         (tmp_path / "new.txt").write_text("")
-        view = bare_view(tmp_path)
         rendered = await PromptTemplate('{% include "builtin/git_status.md" %}').render(
-            view
+            bare_view(tmp_path)
         )
-        note, _, rest = _inner(rendered, "git_status").partition("\n")
-        assert note.startswith("As of the start of this session.")
-        assert rest == await GitStatusSource().gather(view)
+        lines = rendered.splitlines()
+        assert lines[:7] == [
+            "<git_status>",
+            "As of the start of this session. Run git to check the current state.",
+            "Branch: main",
+            "",
+            "Status:",
+            "?? new.txt",
+            "",
+        ]
+        assert lines[7] == "Recent commits:"
+        assert lines[8].endswith(" init")
+        assert lines[9:] == ["</git_status>"]
 
-    async def test_directory_tree_matches_today(self, tmp_path: Path):
+    async def test_git_status_with_more_than_fit(self, monkeypatch):
+        async def git_status(session):
+            return {"branch": "", "status": [" M a"], "more": 2, "commits": []}
+
+        monkeypatch.setitem(BUILT_IN, "git_status", git_status)
+        template = PromptTemplate('{% include "builtin/git_status.md" %}')
+        rendered = await template.render(bare_view())
+        assert rendered.splitlines() == [
+            "<git_status>",
+            "As of the start of this session. Run git to check the current state.",
+            "",
+            "Status:",
+            " M a",
+            "... (2 more)",
+            "</git_status>",
+        ]
+
+    async def test_directory_tree(self, tmp_path: Path):
         (tmp_path / "src").mkdir()
         (tmp_path / "src" / "main.py").write_text("")
         (tmp_path / "README.md").write_text("")
-        view = bare_view(tmp_path)
         rendered = await PromptTemplate(
             '{% include "builtin/directory_tree.md" %}'
-        ).render(view)
-        today = await DirectoryTreeSource().gather(view)
-        assert _inner(rendered, "directory_tree") == today
-
-    async def test_skills_matches_today(self):
-        meta = SkillMeta(
-            name="commit",
-            description="Make commits.",
-            path=Path("/fake/commit/SKILL.md"),
-            source=SkillSource.PROJECT,
+        ).render(bare_view(tmp_path))
+        assert rendered == (
+            "<directory_tree>\nsrc/\n  main.py\nREADME.md\n</directory_tree>"
         )
+
+    async def test_skills(self):
         rendered = await PromptTemplate(
             '{% include "builtin/skills.md" %}', skills=SKILLS
         ).render(bare_view())
-        today = await SkillsContextSource([meta]).gather(bare_view())
-        assert _inner(rendered, "skills") == today
+        assert rendered == (
+            "<skills>\n"
+            "The following skills are available. Call the `skill` tool with the "
+            "skill name to load the full instructions:\n"
+            "\n"
+            "- commit: Make commits.\n"
+            "</skills>"
+        )
