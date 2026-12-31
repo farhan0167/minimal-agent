@@ -26,6 +26,9 @@ dependencies = [
     "pydantic-settings>=2.13.1",
 ]
 
+[project.scripts]
+minimal-agent = "minimal_agent.prompt.render:main"
+
 [project.urls]
 Homepage = "https://github.com/farhan0167/minimal-agent"
 Repository = "https://github.com/farhan0167/minimal-agent"
