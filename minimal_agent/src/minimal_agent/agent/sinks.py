@@ -42,7 +42,8 @@ logger = logging.getLogger(__name__)
 # messages a rewriting projection invented. v2 records (ranges, or null for a
 # rewrite it could not express) still read correctly: an array entry is a
 # range, an object is a blob ref, so the grammar needs no version branch.
-_CALL_RECORD_VERSION = 3
+# v4: no `injected`; nothing is injected into a call any more.
+_CALL_RECORD_VERSION = 4
 _RUN_RECORD_VERSION = 1
 
 # Fields owned by the audit artifacts — never written to the trace.
@@ -50,11 +51,7 @@ _AUDIT_ONLY: dict[EventType, set[str]] = {
     # System prompt and tool schemas are run-level facts captured by
     # RunLogSink; the trace records the run happened, not its inputs.
     EventType.RUN_START: {"tools_json", "system_prompt"},
-    EventType.CALL_REQUEST: {
-        "injected_run",
-        "injected_call",
-        "projected",
-    },
+    EventType.CALL_REQUEST: {"projected"},
 }
 
 
@@ -176,10 +173,6 @@ class CallLogSink:
                 "ts": env.ts,
                 "projected": [self._entry(x) for x in e.projected],
                 "store_len": e.store_len,
-                "injected": {
-                    "run": asdict(e.injected_run) if e.injected_run else None,
-                    "call": asdict(e.injected_call) if e.injected_call else None,
-                },
                 "assembled_sha256": e.assembled_sha256,
             },
         )

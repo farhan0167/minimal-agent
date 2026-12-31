@@ -154,6 +154,7 @@ class CompactingContext(Context):
             )
         )
         self._last_call = None
+        self.render_again()
         return summary
 
     async def _summarize(
@@ -181,7 +182,7 @@ class CompactingContext(Context):
         with self.session.spawn(
             spawned_by="compaction", task="Summarize the conversation so far"
         ) as scope:
-            context = scope.new_context(behavior_prompt=summarizer.behavior_prompt)
+            context = scope.new_context(prompt=summarizer.template)
             context.add(Message(role=Role.USER, content=transcript))
             async for message in summarizer.run(context, reasoning=False):
                 if message.role is Role.ASSISTANT and message.content:

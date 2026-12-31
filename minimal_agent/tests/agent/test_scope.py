@@ -207,7 +207,7 @@ async def test_session_json_includes_nested_agent_usage(tmp_path):
 
 async def test_child_blobs_share_the_session_root_store(tmp_path):
     session = await SessionManager(base_dir=tmp_path).create_session(
-        model="m", backend="openai", behavior_prompt="root sys"
+        model="m", backend="openai", prompt="root sys"
     )
 
     # A run inside the child interns its system prompt against root blobs/.
@@ -312,7 +312,7 @@ class _SubContext(Context):
 def test_recorded_scope_builds_the_given_context_class(tmp_path):
     scope = _root_scope(tmp_path)
 
-    ctx = scope.new_context(behavior_prompt="sys", context_cls=_SubContext)
+    ctx = scope.new_context(prompt="sys", context_cls=_SubContext)
 
     assert isinstance(ctx, _SubContext)
     assert ctx.scope is scope

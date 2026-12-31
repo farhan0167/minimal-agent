@@ -75,7 +75,6 @@ def make_agent(text: str = "Hello from stub.") -> Agent:
         llm=StubLLM(text),
         tools=[],
         prompt="You are a test agent.",
-        context_sources=[],
     )
 
 
@@ -570,7 +569,6 @@ async def test_reasoning_streams_and_is_saved(tmp_path, serve):
         llm=ReasoningStubLLM(),
         tools=[],
         prompt="You are a test agent.",
-        context_sources=[],
     )
     async with serve(make_app(tmp_path, agents=agent)) as http:
         session_id = await create(http)
@@ -636,7 +634,6 @@ def tool_agent(tmp_path, tool: BaseTool, llm: StubLLM | None = None) -> Agent:
         llm=llm or ToolCallStubLLM(),
         tools=[tool],
         prompt="You are a test agent.",
-        context_sources=[],
     )
 
 
@@ -758,7 +755,6 @@ async def test_stop_cuts_off_the_reply_being_written(tmp_path, serve):
         llm=llm,
         tools=[],
         prompt="You are a test agent.",
-        context_sources=[],
     )
     async with serve(make_app(tmp_path, agents=agent)) as http:
         session_id = await create(http)
@@ -974,7 +970,6 @@ def compacting_agent() -> Agent:
         llm=StubLLM("Summary or reply."),
         tools=[],
         prompt="You are a test agent.",
-        context_sources=[],
         context_cls=_SmallContext,
     )
 
@@ -1057,7 +1052,6 @@ def _custom_context_app(tmp_path):
         llm=StubLLM(),
         tools=[],
         prompt="You are a test agent.",
-        context_sources=[],
         context_cls=_WindowedContext,
     )
     return make_app(tmp_path, agents=agent)

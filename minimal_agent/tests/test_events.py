@@ -48,8 +48,6 @@ def _call_request() -> CallRequest:
     return CallRequest(
         projected=[(0, 1)],
         store_len=1,
-        injected_run=None,
-        injected_call=None,
         assembled_sha256="sha256:0",
     )
 

@@ -11,20 +11,21 @@ never sessions: not resumable, not listed, no config validation. See
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from ..context_sources import ContextSource
 from ..events import SessionCreated, SessionLoaded, Sink
 from ..llm.types import Message, Usage
+from ..prompt import Value
+from ..prompt.template import PromptTemplate, check_variables
 from .context import Context
 from .file_storage import DEFAULT_SESSIONS_DIR, FileStorage
 from .message_store import MessageStore
 from .meta import LastCall, SessionMeta
 from .scope import RecordedScope
-from .storage import Recording, Storage
+from .storage import BlobNotFoundError, Recording, Storage
 from .wakeup import WakeupFacet
 from .workspace import Workspace
 
@@ -75,6 +76,7 @@ class Session:
         self._storage = storage
         self._scope = scope
         scope.subscribe_calls(self._on_call)
+        scope.subscribe_prompts(self._on_prompt)
         scope.totals.subscribe(self._on_usage)
 
     @property
@@ -123,6 +125,11 @@ class Session:
     def usage(self) -> Usage | None:
         return self._meta.usage
 
+    @property
+    def variables(self) -> Mapping[str, Value]:
+        """The host's variables, given when the session was created."""
+        return self._meta.variables
+
     async def flush(self) -> None:
         """Save everything the session has recorded so far. Agent.run()
         flushes after each step; call this after adding messages outside a
@@ -133,6 +140,17 @@ class Session:
         """Root-scope call listener: keep the main agent's latest call. Saved
         by _on_usage, which the same call.response triggers right after."""
         self._meta.last_call = last_call
+
+    def _on_prompt(self, prompt: str) -> None:
+        """Root-scope prompt listener: keep the prompt the run started with,
+        and what it was rendered from, for load_session() to reuse."""
+        ref = self._scope.recording.put_blob(prompt)
+        template = self._context.template
+        sha256 = template.sha256 if template is not None else None
+        if (ref, sha256) != (self._meta.prompt_blob, self._meta.template_sha256):
+            self._meta.prompt_blob = ref
+            self._meta.template_sha256 = sha256
+            self._save_metadata()
 
     def _on_usage(self, total: Usage) -> None:
         """Root-totals listener: mirror the running total into the metadata."""
@@ -182,23 +200,26 @@ class SessionManager:
         *,
         model: str,
         backend: str,
-        behavior_prompt: str | None = None,
-        context_sources: list[ContextSource] | None = None,
+        prompt: PromptTemplate | str | None = None,
+        variables: Mapping[str, Value] | None = None,
         context_cls: type[Context] = Context,
         workspace: Callable[[str], Workspace] | None = None,
     ) -> Session:
         """Start a new session and save it.
 
-        Takes identity (behavior prompt + context sources + Context class),
-        never a rendered prompt: the Context partitions sources by placement
-        and gathers SESSION ones at its first assemble(). Creation does no
-        gathering. Sources are runtime wiring, not persisted state; the
-        Context class is persisted, because resuming under a different
-        projection silently changes what the model sees.
+        Takes the prompt template, never a rendered prompt: the Context
+        renders it at the start of the session's first run. variables are
+        the host's, saved with the session and rendered with the prompt;
+        raises TypeError or ValueError, naming the variable, for one that
+        isn't plain data or has a built-in's name. The Context class is
+        saved, because resuming under a different projection silently
+        changes what the model sees.
 
         workspace gives the session its Workspace from its id; without it
         the session has no files and no shell.
         """
+        variables = dict(variables or {})
+        check_variables(variables)
         now = datetime.now(tz=timezone.utc)
         meta = SessionMeta(
             session_id=now.strftime("%Y%m%d-%H%M%S") + "-" + uuid4().hex[:4],
@@ -207,12 +228,13 @@ class SessionManager:
             created_at=now,
             updated_at=now,
             context_cls=_qualname(context_cls),
+            variables=variables,
         )
 
         scope = self._root_scope(meta.session_id)
         context = scope.new_context(
-            behavior_prompt=behavior_prompt,
-            context_sources=context_sources,
+            prompt=prompt,
+            variables=variables,
             workspace=workspace(meta.session_id) if workspace else None,
             context_cls=context_cls,
         )
@@ -229,8 +251,7 @@ class SessionManager:
         self,
         session_id: str,
         *,
-        behavior_prompt: str | None = None,
-        context_sources: list[ContextSource] | None = None,
+        prompt: PromptTemplate | str | None = None,
         context_cls: type[Context] = Context,
         workspace: Callable[[str], Workspace] | None = None,
         wakeup: WakeupFacet | None = None,
@@ -244,10 +265,11 @@ class SessionManager:
         history the caller believes is live. The model and backend are not
         checked: they are the session's own choice (Session.set_model).
 
-        context_sources are re-attached to the Context: gathered content
-        is regenerated, never restored (SESSION sources re-gather at the
-        resumed context's first assemble()). workspace is as in
-        create_session().
+        The prompt the session last rendered is reused while prompt is the
+        template it was rendered from, so resuming doesn't change what the
+        model sees. Otherwise — a new template, or a session that never
+        rendered one — the prompt is rendered at the next run, with the
+        session's saved variables. workspace is as in create_session().
 
         The transcript is repaired as MessageStore.resume() describes.
         wakeup becomes the view's wakeup facet; see SessionView.wakeup.
@@ -267,12 +289,25 @@ class SessionManager:
         )
         scope = self._root_scope(session_id, store=store)
         context = scope.new_context(
-            behavior_prompt=behavior_prompt,
-            context_sources=context_sources,
+            prompt=prompt,
+            variables=meta.variables,
             workspace=workspace(session_id) if workspace else None,
             context_cls=context_cls,
             wakeup=wakeup,
         )
+        template = context.template
+        if (
+            meta.prompt_blob is not None
+            and template is not None
+            and meta.template_sha256 == template.sha256
+        ):
+            try:
+                context.restore_prompt(await recording.read_blob(meta.prompt_blob))
+            except BlobNotFoundError:
+                logger.warning(
+                    "session %s's saved prompt is missing; rendering it again",
+                    session_id,
+                )
         if meta.last_call is not None:
             context.restore_last_call(meta.last_call)
         scope.events.emit(

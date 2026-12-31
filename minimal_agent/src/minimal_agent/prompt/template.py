@@ -2,6 +2,8 @@
 session with the host's variables and the built-ins the template uses."""
 
 import asyncio
+import hashlib
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -61,13 +63,23 @@ class PromptTemplate:
             self._template = self._environment.from_string(source)
             text = source
         self._skills = skills or []
-        self._uses = self._find_uses(text)
+        self._uses, sources = self._walk(text)
+        self._sha256 = hashlib.sha256(
+            json.dumps([sources, self._skills], sort_keys=True).encode()
+        ).hexdigest()
 
     @property
     def uses(self) -> frozenset[str]:
         """The names the template and the files it includes use. Every
         built-in, when an include's name is computed at render time."""
         return self._uses
+
+    @property
+    def sha256(self) -> str:
+        """A hash of the template, the files it includes by a fixed name,
+        and the skills: what a saved prompt was rendered from. Files
+        included by a computed name aren't in it."""
+        return self._sha256
 
     async def render(
         self, session: "SessionView", variables: Mapping[str, Value] | None = None
@@ -89,27 +101,34 @@ class PromptTemplate:
             rendered = rendered.rstrip() + "\n\n" + skills.render(skills=self._skills)
         return rendered.strip()
 
-    def _find_uses(self, text: str) -> frozenset[str]:
+    def _walk(self, text: str) -> tuple[frozenset[str], list[str]]:
+        """The names the template and its includes use, and their sources,
+        in the order found."""
         uses: set[str] = set()
+        sources: list[str] = []
         seen: set[str] = set()
+        dynamic = False
         pending = [text]
         while pending:
-            ast = self._environment.parse(pending.pop())
+            source = pending.pop(0)
+            sources.append(source)
+            ast = self._environment.parse(source)
             uses |= meta.find_undeclared_variables(ast)
             for name in meta.find_referenced_templates(ast):
                 if name is None:
-                    return frozenset(uses | RESERVED)
+                    dynamic = True
+                    continue
                 if name in seen:
                     continue
                 seen.add(name)
                 try:
-                    source, _, _ = self._environment.loader.get_source(
+                    included, _, _ = self._environment.loader.get_source(
                         self._environment, name
                     )
                 except TemplateNotFound:
                     continue
-                pending.append(source)
-        return frozenset(uses)
+                pending.append(included)
+        return frozenset(uses | RESERVED if dynamic else uses), sources
 
 
 def check_variables(variables: Mapping[str, Value]) -> None:

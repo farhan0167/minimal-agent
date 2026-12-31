@@ -8,7 +8,6 @@ from minimal_agent.audit import read_run_records
 from minimal_agent.events import (
     CallRequest,
     EventEmitter,
-    InjectedBlock,
     RunEnd,
     RunEndStatus,
     RunStart,
@@ -43,8 +42,6 @@ def _call_request(**overrides) -> CallRequest:
     defaults = dict(
         projected=[(0, 2)],
         store_len=2,
-        injected_run=InjectedBlock(anchor=0, text="injected!"),
-        injected_call=None,
         assembled_sha256="sha256:abc",
     )
     defaults.update(overrides)
@@ -97,14 +94,12 @@ def test_trace_sink_never_carries_audit_owned_fields(tmp_path):
     # Run-level audit facts are stripped from the run.start trace line.
     assert "tools_json" not in run_line["payload"]
     assert "system_prompt" not in run_line["payload"]
-    for field in ("injected_run", "injected_call", "projected"):
-        assert field not in call_line["payload"]
+    assert "projected" not in call_line["payload"]
     # The slim fields still ride the trace.
     assert call_line["payload"]["store_len"] == 2
     assert call_line["payload"]["assembled_sha256"] == "sha256:abc"
     raw = (tmp_path / "events.jsonl").read_text()
     assert "you are a test agent" not in raw
-    assert "injected!" not in raw
 
 
 # ---- blobs ------------------------------------------------------------------
@@ -217,13 +212,12 @@ def test_call_log_sink_records_only_per_call_facts(tmp_path):
     emitter.emit(_call_request())
 
     (record,) = _call_records(tmp_path)
-    assert record["v"] == 3
+    assert record["v"] == 4
     # Run-level facts are NOT on the call record — they live in runs.jsonl.
     for field in ("model", "backend", "tools", "system_prompt"):
         assert field not in record
     assert record["projected"] == [[0, 2]]
-    assert record["injected"]["run"] == {"anchor": 0, "text": "injected!"}
-    assert record["injected"]["call"] is None
+    assert "injected" not in record
     assert record["assembled_sha256"] == "sha256:abc"
     assert record["call_id"] == f"{record['run_id']}:c1"
 

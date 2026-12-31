@@ -1,8 +1,8 @@
 """Agent — owns the decide-act-observe loop.
 
-The Agent owns its identity: behavior prompt, context sources, tools, and
-LLM configuration. Sessions are instances of that identity — every session
-created by an agent inherits its prompt.
+The Agent owns its identity: prompt template, tools, and LLM configuration.
+Sessions are instances of that identity — every session created by an agent
+renders its prompt.
 """
 
 import asyncio
@@ -13,15 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple, Optional, Union
 
-from ..context_sources import (
-    AgentsMdSource,
-    ContextSource,
-    DirectoryTreeSource,
-    GitStatusSource,
-    SkillsContextSource,
-    WakeupSource,
-    WorkspaceSource,
-)
 from ..events import (
     CallError,
     CallFailed,
@@ -47,12 +38,13 @@ from ..llm.types import (
     ToolCall,
     Usage,
 )
+from ..prompt.built_ins import skills as skills_list
+from ..prompt.template import PromptTemplate
 from ..shell import Shell
 from ..skills import discover_skills
 from ..tools import ToolContext, dispatch
 from ..tools.base import BaseTool
 from ..tools.builtin.skill import SkillTool
-from ..tools.builtin.sleep import Sleep
 from ..tools.context import AskCallback, PermissionCallback
 from .context import Context
 from .queue import MessageQueue
@@ -62,22 +54,7 @@ from .workspace import Workspace
 
 OnUsageCallback = Callable[[Usage], None]
 
-_DEFAULT_BEHAVIOR_PATH = Path(__file__).parent / "defaults" / "behavior.md"
-
-
-def load_prompt(prompt: str | Path | None) -> str:
-    """Resolve a prompt argument to a behavior prompt string.
-
-    Part of constructing the Agent's identity:
-    - Path → read the file
-    - str → use as-is
-    - None → load the default behavior.md
-    """
-    if prompt is None:
-        return _DEFAULT_BEHAVIOR_PATH.read_text()
-    if isinstance(prompt, Path):
-        return prompt.read_text()
-    return prompt
+DEFAULT_PROMPT = Path(__file__).parent / "defaults" / "behavior.md"
 
 
 def _canonical_tools_json(tools: list[LLMTool]) -> str:
@@ -177,13 +154,6 @@ def _toolset(tools: list[BaseTool]) -> _Toolset:
     )
 
 
-# Default context sources for the built-in software engineering agent.
-_DEFAULT_CONTEXT_SOURCES: list[ContextSource] = [
-    GitStatusSource(),
-    DirectoryTreeSource(),
-]
-
-
 class Agent:
     def __init__(
         self,
@@ -192,7 +162,6 @@ class Agent:
         *,
         reasoning_config: ReasoningConfig | None = None,
         prompt: Union[str, Path, None] = None,
-        context_sources: list[ContextSource] | None = None,
         context_cls: type[Context] = Context,
         max_turns: int = 10,
         files: Files | Callable[[str], Files] | None = None,
@@ -200,7 +169,12 @@ class Agent:
         skills_from: Path | None = None,
         session_manager: SessionManager | None = None,
     ) -> None:
-        """files and shell say what each session works on; leave one out
+        """prompt is the agent's prompt template: a file, or its text. Each
+        session renders it once, with the host's variables and the built-ins
+        it uses (see minimal_agent.prompt). Without it, DEFAULT_PROMPT, the
+        software engineering agent.
+
+        files and shell say what each session works on; leave one out
         and sessions have none. The file tools need files; run_shell and
         the job tools need a shell.
 
@@ -232,61 +206,28 @@ class Agent:
         self._own_tools: dict[str, BaseTool] = {t.name: t for t in tools}
         self._mcp_tools: list[BaseTool] = []
         self._max_turns = max_turns
-        self._behavior_prompt = load_prompt(prompt)
         self._context_cls = context_cls
         self._files = files
         self._shell = shell
         self._workspaces: dict[str, Workspace] = {}
 
-        # Default prompt → default context sources.
-        # Custom prompt → blank slate (user opts in).
-        if context_sources is not None:
-            resolved_sources = list(context_sources)
-        elif prompt is None:
-            resolved_sources = list(_DEFAULT_CONTEXT_SOURCES)
-        else:
-            resolved_sources = []
-
-        # AGENTS.md rides alongside every agent, default or custom — it
-        # augments the behavior prompt, never replaces it. Skipped when the
-        # caller explicitly supplied their own sources.
-        if context_sources is None:
-            resolved_sources.append(AgentsMdSource())
-
-        # Skill discovery: scan the filesystem once at construction, register
-        # the SkillTool and inject the metadata list into the system prompt.
-        if skills_from is not None:
-            skills = discover_skills(skills_from)
-            active = [s for s in skills if s.shadowed_by is None]
-            if active:
-                skill_tool = SkillTool(skills)
-                self._own_tools[skill_tool.name] = skill_tool
-                resolved_sources.append(SkillsContextSource(skills))
-
-        if any(isinstance(t, Sleep) for t in tools):
-            resolved_sources.append(WakeupSource())
-
-        # The <workspace> block rides every identity, default or custom — first,
-        # so the model reads where it is before any other context. The
-        # Context of each session partitions the full list by placement.
-        self._context_sources: list[ContextSource] = [
-            WorkspaceSource(),
-            *resolved_sources,
-        ]
+        found = discover_skills(skills_from) if skills_from is not None else []
+        active = skills_list(found)
+        if active:
+            skill_tool = SkillTool(found)
+            self._own_tools[skill_tool.name] = skill_tool
+        self._template = PromptTemplate(
+            prompt if prompt is not None else DEFAULT_PROMPT, skills=active
+        )
 
         # Carried on run.start (tools_json) so "when did a tool description
         # change?" is answerable from the session directory alone.
         self._toolset = _toolset(self.tools)
 
     @property
-    def behavior_prompt(self) -> str:
-        """The static identity prompt — config, never gathered."""
-        return self._behavior_prompt
-
-    @property
-    def context_sources(self) -> list[ContextSource]:
-        """All context sources (every placement), WorkspaceSource included."""
-        return list(self._context_sources)
+    def template(self) -> PromptTemplate:
+        """The prompt template each session renders."""
+        return self._template
 
     @property
     def context_cls(self) -> type[Context]:
@@ -366,11 +307,10 @@ class Agent:
     ) -> Session:
         """Create a new session carrying this agent's identity.
 
-        Identity (behavior prompt, context sources) comes from the agent;
-        persistence wiring comes from the attached SessionManager — callers
-        state each exactly once. Passes identity, not a rendered prompt:
-        SESSION sources gather at the context's first assemble(), inside
-        the session.
+        Identity (the prompt template) comes from the agent; persistence
+        wiring comes from the attached SessionManager — callers state each
+        exactly once. Passes the template, not a rendered prompt: the
+        session renders it at the start of its first run.
 
         backend and model, given together, are the model the session starts
         on (see Session.set_model); by default the agent's own LLM.
@@ -380,8 +320,7 @@ class Agent:
         return await self._session_manager.create_session(
             model=model or self._llm.model,
             backend=backend or self._llm.backend,
-            behavior_prompt=self._behavior_prompt,
-            context_sources=self._context_sources,
+            prompt=self._template,
             context_cls=self._context_cls,
             workspace=self.workspace,
         )
@@ -391,8 +330,8 @@ class Agent:
     ) -> Session:
         """Resume a session with this agent's identity re-attached.
 
-        The system prompt is rebuilt fresh at the resumed context's first
-        assemble() (rebuild, don't restore). Raises
+        The session keeps the prompt it last rendered (see
+        SessionManager.load_session). Raises
         SessionConfigMismatchError if the session's Context class doesn't
         match this agent's. A session on another model resumes: the model is
         the session's choice (Session.set_model), passed to run() as an
@@ -403,8 +342,7 @@ class Agent:
         """
         return await self._session_manager.load_session(
             session_id,
-            behavior_prompt=self._behavior_prompt,
-            context_sources=self._context_sources,
+            prompt=self._template,
             context_cls=self._context_cls,
             workspace=self.workspace,
             wakeup=wakeup,
@@ -435,10 +373,8 @@ class Agent:
         """Run the agent loop, yielding each message as it's produced.
 
         The loop:
-        1. Call LLM with context.assemble() + tool schemas. assemble()
-           gathers RUN sources on the run's first call (begin_run() marks
-           the boundary), CALL sources every call, and injects the blocks
-           per the merge rule — the loop sends its output verbatim.
+        1. Call LLM with context.assemble() + tool schemas: the session's
+           prompt and its projected messages, sent verbatim.
         2. Yield the assistant message.
         3. If tool calls present, dispatch each one, yield results.
         4. After the batch: end the run if `stop` is set, otherwise add
@@ -513,13 +449,10 @@ class Agent:
         """
         llm = self._llm_for_run(llm)
         toolset = self._toolset
-        context.begin_run()
-        # The SESSION snapshot must exist before run.start is emitted:
-        # the event's system_prompt is blob-interned as the run record's
-        # only persisted copy of the SESSION blocks — emitting the bare
-        # behavior prompt would break byte-exact call reconstruction.
-        # A no-op on every run but the context's first.
-        await context.ensure_session_gathered()
+        # The prompt must be rendered before run.start is emitted: the
+        # event's system_prompt is the run record's only copy of it, which
+        # audit rebuilds every call of the run from. A no-op on most runs.
+        await context.ensure_prompt_rendered()
         events = context.events
         events.emit(
             RunStart(

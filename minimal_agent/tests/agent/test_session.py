@@ -4,12 +4,12 @@ import json
 import pytest
 
 from minimal_agent.agent import SessionNotFoundError, Workspace
-from minimal_agent.agent.context import Context, _merge_into_user
+from minimal_agent.agent.context import Context
 from minimal_agent.agent.session import SessionConfigMismatchError, SessionManager
-from minimal_agent.context_sources import GitStatusSource
 from minimal_agent.events import CallResponse, RunEnd, RunEndStatus, RunStart
 from minimal_agent.files import LocalFiles
 from minimal_agent.llm.types import Message, Role, ToolCall, Usage
+from minimal_agent.prompt.template import PromptTemplate
 
 _MODEL = "gpt-4o-mini"
 _BACKEND = "openai"
@@ -22,19 +22,17 @@ async def _create(tmp_path, **overrides):
     return await SessionManager(base_dir=tmp_path).create_session(**defaults)
 
 
-def _open_run(session, system_prompt=None) -> None:
-    """Emit run.start the way the loop does — this is what interns the run's
-    system-prompt blob and writes its runs.jsonl open row."""
+async def _open_run(session) -> None:
+    """Render the prompt and emit run.start the way the loop does — this is
+    what interns the run's system-prompt blob and writes its runs.jsonl open
+    row."""
+    await session.context.ensure_prompt_rendered()
     session.context.events.emit(
         RunStart(
             model=_MODEL,
             backend=_BACKEND,
             tools_json="[]",
-            system_prompt=(
-                system_prompt
-                if system_prompt is not None
-                else session.context.system_prompt
-            ),
+            system_prompt=session.context.system_prompt,
             store_len=len(session.context.store),
         )
     )
@@ -58,7 +56,7 @@ def _report_usage(session, usage: Usage) -> None:
 
 
 async def test_create_makes_directory_and_files(tmp_path):
-    session = await _create(tmp_path, behavior_prompt="sys")
+    session = await _create(tmp_path, prompt="sys")
 
     session_dir = tmp_path / session.session_id
     assert session_dir.is_dir()
@@ -72,7 +70,7 @@ async def test_create_makes_directory_and_files(tmp_path):
 
 
 async def test_add_message_writes_to_jsonl(tmp_path):
-    session = await _create(tmp_path, behavior_prompt="sys")
+    session = await _create(tmp_path, prompt="sys")
     session.context.add(Message(role=Role.USER, content="hello"))
 
     messages_path = tmp_path / session.session_id / "messages.jsonl"
@@ -82,12 +80,12 @@ async def test_add_message_writes_to_jsonl(tmp_path):
 
 
 async def test_load_recovers_messages(tmp_path):
-    session = await _create(tmp_path, behavior_prompt="sys")
+    session = await _create(tmp_path, prompt="sys")
     session.context.add(Message(role=Role.USER, content="q"))
     session.context.add(Message(role=Role.ASSISTANT, content="a"))
     sid = session.session_id
 
-    loaded = await _load(sid, tmp_path, behavior_prompt="sys")
+    loaded = await _load(sid, tmp_path, prompt="sys")
 
     assert len(loaded.context.store) == 2
     assert loaded.context.store.messages[0].content == "q"
@@ -95,11 +93,12 @@ async def test_load_recovers_messages(tmp_path):
 
 
 async def test_load_uses_provided_system_prompt(tmp_path):
-    session = await _create(tmp_path, behavior_prompt="original")
+    session = await _create(tmp_path, prompt="original")
     session.context.add(Message(role=Role.USER, content="hi"))
     sid = session.session_id
 
-    loaded = await _load(sid, tmp_path, behavior_prompt="updated")
+    loaded = await _load(sid, tmp_path, prompt="updated")
+    await loaded.context.ensure_prompt_rendered()
     msgs = loaded.context.get_messages()
 
     assert msgs[0].role == Role.SYSTEM
@@ -225,56 +224,75 @@ def _files_in(folder):
     return lambda session_id: Workspace(files=LocalFiles(folder))
 
 
-class _RunSource:
-    """Minimal RUN-placed live source for passthrough tests."""
-
-    name = "liveProbe"
-    placement = "run"
-
-    async def gather(self, env) -> str:
-        return f"root={env.files.root if env.files else None}"
-
-
-async def test_create_forwards_live_sources_to_context(tmp_path):
+async def test_variables_are_saved_and_rendered(tmp_path):
     session = await _create(
-        tmp_path, workspace=_files_in(tmp_path), context_sources=[_RunSource()]
+        tmp_path, prompt="Hi {{ company }}.", variables={"company": "Acme"}
     )
-    session.context.add(Message(role=Role.USER, content="hi"))
+    await session.context.ensure_prompt_rendered()
+    assert session.context.system_prompt == "Hi Acme."
 
-    msgs = await session.context.assemble()
+    loaded = await _load(session.session_id, tmp_path, prompt="Bye {{ company }}.")
+    await loaded.context.ensure_prompt_rendered()
 
-    assert '<context name="liveProbe">' in msgs[-1].content
-    assert f"root={tmp_path}" in msgs[-1].content
+    assert loaded.variables == {"company": "Acme"}
+    assert loaded.context.system_prompt == "Bye Acme."
 
 
-async def test_load_reattaches_live_sources_with_the_workspace(tmp_path):
-    session = await _create(tmp_path)
-    session.context.add(Message(role=Role.USER, content="hi"))
+@pytest.mark.parametrize(
+    ("variables", "error"),
+    [({"workspace": "x"}, ValueError), ({"when": object()}, TypeError)],
+)
+async def test_create_refuses_bad_variables(tmp_path, variables, error):
+    with pytest.raises(error):
+        await _create(tmp_path, variables=variables)
+    assert await SessionManager(base_dir=tmp_path).list_sessions() == []
+
+
+async def test_load_reuses_the_saved_prompt_while_the_template_is_the_same(tmp_path):
+    (tmp_path / "AGENTS.md").write_text("v1")
+    template = PromptTemplate("{{ agents_md }}")
+    session = await _create(tmp_path, prompt=template, workspace=_files_in(tmp_path))
+    await _open_run(session)
     sid = session.session_id
 
-    loaded = await _load(
-        sid, tmp_path, workspace=_files_in(tmp_path), context_sources=[_RunSource()]
+    (tmp_path / "AGENTS.md").write_text("v2")
+    same = await _load(sid, tmp_path, prompt=template, workspace=_files_in(tmp_path))
+    await same.context.ensure_prompt_rendered()
+    edited = await _load(
+        sid, tmp_path, prompt="{{ agents_md }}!", workspace=_files_in(tmp_path)
     )
-    msgs = await loaded.context.assemble()
+    await edited.context.ensure_prompt_rendered()
 
-    # load() appends an interrupted-response marker after the unanswered
-    # user message, so the anchor is the last *user* message, not the tail.
-    merged = next(m for m in reversed(msgs) if m.role is Role.USER)
-    assert f"root={tmp_path}" in merged.content
+    assert same.context.system_prompt == "v1"
+    assert edited.context.system_prompt == "v2!"
+
+
+async def test_a_missing_saved_prompt_is_rendered_again(tmp_path):
+    session = await _create(tmp_path, prompt="sys")
+    await _open_run(session)
+    meta_path = tmp_path / session.session_id / "session.json"
+    on_disk = json.loads(meta_path.read_text())
+    on_disk["prompt_blob"] = "sha256:" + "0" * 64
+    meta_path.write_text(json.dumps(on_disk))
+
+    loaded = await _load(session.session_id, tmp_path, prompt="sys")
+    await loaded.context.ensure_prompt_rendered()
+
+    assert loaded.context.system_prompt == "sys"
 
 
 async def test_load_without_a_workspace_degrades_silently(tmp_path):
-    """A session with no files and no shell still gathers, and every
-    built-in bows out with None rather than injecting a block about
-    nowhere."""
+    """A session with no files and no shell still renders, and every
+    built-in partial bows out rather than writing a block about nowhere."""
     session = await _create(tmp_path)
     session.context.add(Message(role=Role.USER, content="hi"))
     sid = session.session_id
 
-    loaded = await _load(sid, tmp_path, context_sources=[GitStatusSource()])
+    loaded = await _load(sid, tmp_path, prompt='{% include "builtin/git_status.md" %}')
     msgs = await loaded.context.assemble()
 
     assert msgs == loaded.context.get_messages()
+    assert msgs[0].role is Role.USER
 
 
 async def test_list_sessions_empty_dir(tmp_path):
@@ -321,29 +339,29 @@ def _blob_text(session_dir, ref: str) -> str:
 async def test_create_emits_session_created_and_assemble_writes_artifacts(
     tmp_path,
 ):
-    session = await _create(tmp_path, behavior_prompt="you are helpful")
+    session = await _create(tmp_path, prompt="you are helpful")
     session_dir = tmp_path / session.session_id
 
     assert _events(session_dir)[0]["type"] == "session.created"
 
-    _open_run(session)
+    await _open_run(session)
     session.context.add(Message(role=Role.USER, content="hi"))
     await session.context.assemble()
 
     assert _events(session_dir)[-1]["type"] == "call.request"
     (record,) = _calls(session_dir)
-    assert record["v"] == 3
+    assert record["v"] == 4
     # The system prompt is a run-level fact — interned on the run's open row.
     (run_open,) = _run_open_rows(session_dir)
     assert _blob_text(session_dir, run_open["system_prompt"]) == "you are helpful"
 
 
 async def test_load_emits_session_loaded_with_count_and_healing(tmp_path):
-    session = await _create(tmp_path, behavior_prompt="sys")
+    session = await _create(tmp_path, prompt="sys")
     session.context.add(Message(role=Role.USER, content="unanswered"))
     sid = session.session_id
 
-    loaded = await _load(sid, tmp_path, behavior_prompt="sys")
+    loaded = await _load(sid, tmp_path, prompt="sys")
 
     evt = next(e for e in _events(tmp_path / sid) if e["type"] == "session.loaded")
     # The trailing unanswered user message was healed at load — and the
@@ -356,16 +374,16 @@ async def test_load_emits_session_loaded_with_count_and_healing(tmp_path):
 async def test_resume_with_edited_prompt_flips_system_prompt_ref(tmp_path):
     """'The agent changed between runs' is a one-line-per-run scan of
     runs.jsonl — the fingerprint now lives at run granularity."""
-    session = await _create(tmp_path, behavior_prompt="prompt v1")
-    _open_run(session)
+    session = await _create(tmp_path, prompt="prompt v1")
+    await _open_run(session)
     session.context.add(Message(role=Role.USER, content="hi"))
     await session.context.assemble()
     _close_run(session)
     session.context.add(Message(role=Role.ASSISTANT, content="hello"))
     sid = session.session_id
 
-    loaded = await _load(sid, tmp_path, behavior_prompt="prompt v2")
-    _open_run(loaded)
+    loaded = await _load(sid, tmp_path, prompt="prompt v2")
+    await _open_run(loaded)
     loaded.context.add(Message(role=Role.USER, content="again"))
     await loaded.context.assemble()
     _close_run(loaded)
@@ -402,18 +420,6 @@ def _reconstruct_from_disk(session_dir, call_id: str) -> list[Message]:
     for start, end in rec["projected"]:
         msgs.extend(stored[start:end])
 
-    offset = 1 if system_prompt_ref else 0
-    run, call = rec["injected"]["run"], rec["injected"]["call"]
-    if run:
-        i = run["anchor"] + offset
-        msgs[i] = _merge_into_user(msgs[i], run["text"])
-    if call:
-        if call["anchor"] is not None:
-            i = call["anchor"] + offset
-            msgs[i] = _merge_into_user(msgs[i], call["text"])
-        else:
-            msgs.append(Message(role=Role.USER, content=call["text"]))
-
     digest = hashlib.sha256(
         "\n".join(m.model_dump_json() for m in msgs).encode()
     ).hexdigest()
@@ -424,11 +430,10 @@ def _reconstruct_from_disk(session_dir, call_id: str) -> list[Message]:
 async def test_audit_record_reconstructs_byte_exactly_from_disk(tmp_path):
     session = await _create(
         tmp_path,
-        behavior_prompt="sys",
+        prompt="sys {{ workspace.has_files }}",
         workspace=_files_in(tmp_path),
-        context_sources=[_RunSource()],
     )
-    _open_run(session)
+    await _open_run(session)
     session.context.add(Message(role=Role.USER, content="what changed?"))
 
     assembled = await session.context.assemble()

@@ -7,11 +7,10 @@ identity, its conversation so far, a place to remember things, a way to be
 observed, a way to spawn children.
 
 One view is minted alongside every `Context` (in `Scope.new_context()`) and
-threaded to both extension surfaces: `ToolContext.session` for tools, and
-the `gather(session)` argument for context sources. Everything
-session-specific reaches extension code through it — never through a tool's
-or source's constructor, which would be agent-level state shared across
-every session that agent serves.
+handed to tools as `ToolContext.session`, and to the built-in variables the
+prompt is rendered with. Everything session-specific reaches extension code
+through it — never through a tool's constructor, which would be agent-level
+state shared across every session that agent serves.
 
 Each field is a *facet*: the narrowest interface that serves its consumer.
 The transcript is structurally read-only, events are fire-and-forget, and
@@ -86,8 +85,8 @@ class Transcript(Sequence[Message]):
 class SessionView:
     """The session as seen from inside.
 
-    Handed to every tool invocation (`ToolContext.session`) and every
-    context source (`gather(session)`). Facets, not internals.
+    Handed to every tool invocation (`ToolContext.session`) and to the
+    prompt's built-in variables. Facets, not internals.
 
     The pair worth keeping straight:
 

@@ -7,14 +7,6 @@ from pydantic import BaseModel
 
 from minimal_agent.agent import Agent, Context, NullScope
 from minimal_agent.agent.session import SessionConfigMismatchError, SessionManager
-from minimal_agent.context_sources import (
-    DirectoryTreeSource,
-    GitStatusSource,
-    Placement,
-    WakeupSource,
-    WorkspaceSource,
-    source_placement,
-)
 from minimal_agent.events import (
     EventEmitter,
     EventType,
@@ -34,7 +26,6 @@ from minimal_agent.llm.types import (
 )
 from minimal_agent.shell import JobStatus, LocalShell
 from minimal_agent.tools.base import BaseTool
-from minimal_agent.tools.builtin import Sleep
 from minimal_agent.tools.context import ToolContext
 
 
@@ -70,7 +61,7 @@ def _make_tool(name: str = "test_tool") -> BaseTool:
 async def test_terminates_when_no_tool_calls():
     llm = _make_llm(return_value=GenerateResponse(text="Hello!", tool_calls=None))
     agent = Agent(llm=llm, tools=[])
-    context = Context(behavior_prompt="sys")
+    context = Context(prompt="sys")
     context.add(Message(role=Role.USER, content="hi"))
 
     messages = [msg async for msg in agent.run(context)]
@@ -290,7 +281,7 @@ async def test_stream_yields_chunks_then_committed_message():
     """A streaming turn yields each StreamChunk, then the committed Message."""
     llm = _make_streaming_llm([[StreamChunk(text="Hel"), StreamChunk(text="lo!")]])
     agent = Agent(llm=llm, tools=[])
-    context = Context(behavior_prompt="sys")
+    context = Context(prompt="sys")
     context.add(Message(role=Role.USER, content="hi"))
 
     items = [item async for item in agent.run(context, stream=True)]
@@ -349,35 +340,21 @@ async def test_stream_on_usage_called_from_final_chunk():
 # ---- session factories (create_session / load_session) ---------------------
 
 
-class _CountingSource:
-    """Context source whose output changes on every gather — lets tests
-    distinguish a fresh rebuild from a restored snapshot."""
-
-    def __init__(self):
-        self.calls = 0
-
-    @property
-    def name(self) -> str:
-        return "counter"
-
-    async def gather(self, env) -> str:
-        self.calls += 1
-        return f"gathered {self.calls}"
-
-
 def _make_factory_agent(model="test-model", base_dir=None, **kwargs):
     llm = _make_llm(return_value=GenerateResponse(text="hi", tool_calls=None))
     llm.model = model
     llm.backend = "openai"
     if base_dir is not None:
         kwargs["session_manager"] = SessionManager(base_dir=base_dir)
-    return Agent(llm=llm, tools=[], prompt="you are a test agent", **kwargs)
+    kwargs.setdefault("prompt", "you are a test agent")
+    return Agent(llm=llm, tools=[], **kwargs)
 
 
 async def test_create_session_bakes_prompt_and_settings(tmp_path):
     agent = _make_factory_agent(base_dir=tmp_path / "sessions")
 
     session = await agent.create_session()
+    await session.context.ensure_prompt_rendered()
 
     msgs = session.context.get_messages()
     assert msgs[0].role == Role.SYSTEM
@@ -475,25 +452,30 @@ async def test_load_session_reattaches_system_prompt(tmp_path):
     created = await agent.create_session()
 
     loaded = await agent.load_session(created.session_id)
+    await loaded.context.ensure_prompt_rendered()
 
     msgs = loaded.context.get_messages()
     assert msgs[0].role == Role.SYSTEM
     assert "you are a test agent" in msgs[0].content
 
 
-async def test_load_session_rebuilds_prompt_fresh(tmp_path):
-    """load_session rebuilds the prompt (rebuild, don't restore)."""
-    base = tmp_path / "sessions"
-    source = _CountingSource()
-    agent = _make_factory_agent(context_sources=[source], base_dir=base)
-
+async def test_load_session_reuses_the_prompt_the_session_rendered(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("v1")
+    agent = _make_factory_agent(
+        base_dir=tmp_path / "sessions", files=LocalFiles(ws), prompt="{{ agents_md }}"
+    )
     created = await agent.create_session()
-    await created.context.ensure_session_gathered()
-    assert "gathered 1" in created.context.get_messages()[0].content
+    created.context.add(Message(role=Role.USER, content="hi"))
+    async for _ in agent.run(created.context):
+        pass
 
+    (ws / "AGENTS.md").write_text("v2")
     loaded = await agent.load_session(created.session_id)
-    await loaded.context.ensure_session_gathered()
-    assert "gathered 2" in loaded.context.get_messages()[0].content
+    await loaded.context.ensure_prompt_rendered()
+
+    assert loaded.context.system_prompt == "v1"
 
 
 async def test_load_session_keeps_the_sessions_model(tmp_path):
@@ -506,20 +488,7 @@ async def test_load_session_keeps_the_sessions_model(tmp_path):
     assert loaded.model == created.model
 
 
-# ---- live sources through the loop (Placement.RUN / Placement.CALL) --------
-
-
-class _CountingLiveSource:
-    """Live source whose content carries the gather count."""
-
-    def __init__(self, name: str, placement: Placement):
-        self.name = name
-        self.placement = placement
-        self.calls = 0
-
-    async def gather(self, env) -> str:
-        self.calls += 1
-        return f"live gather {self.calls}"
+# ---- the prompt through the loop --------------------------------------------
 
 
 def _sent_messages(llm) -> list[list[Message]]:
@@ -531,109 +500,46 @@ def _user_texts(msgs: list[Message]) -> list[str]:
     return [m.content for m in msgs if m.role is Role.USER]
 
 
-async def _session_with_source(tmp_path, source, llm_responses):
-    llm = _make_llm(side_effect=llm_responses)
+async def test_the_prompt_is_rendered_once_per_session(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "AGENTS.md").write_text("v1")
+    llm = _make_llm(
+        side_effect=[
+            GenerateResponse(
+                text="checking",
+                tool_calls=[ToolCall(id="tc_1", name="test_tool", arguments={})],
+            ),
+            GenerateResponse(text="done", tool_calls=None),
+            GenerateResponse(text="again", tool_calls=None),
+        ]
+    )
     llm.model = "test-model"
     llm.backend = "openai"
     agent = Agent(
         llm=llm,
         tools=[_make_tool("test_tool")],
-        prompt="you are a test agent",
-        context_sources=[source],
+        prompt="Rules: {{ agents_md }}",
+        files=LocalFiles(ws),
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
     session = await agent.create_session()
-    return agent, session, llm
-
-
-async def test_run_source_merged_into_user_message_and_stable(tmp_path):
-    source = _CountingLiveSource("probe", Placement.RUN)
-    agent, session, llm = await _session_with_source(
-        tmp_path,
-        source,
-        [
-            GenerateResponse(
-                text="checking",
-                tool_calls=[ToolCall(id="tc_1", name="test_tool", arguments={})],
-            ),
-            GenerateResponse(text="done", tool_calls=None),
-        ],
-    )
-    session.context.add(Message(role=Role.USER, content="what changed?"))
-
-    async for _ in agent.run(session.context):
-        pass
-
-    sent = _sent_messages(llm)
-    assert len(sent) == 2
-    first_user = _user_texts(sent[0])[-1]
-    assert first_user.startswith("what changed?")
-    assert '<context name="probe">' in first_user
-    assert "live gather 1" in first_user
-    # Gathered once for the run, byte-identical on the second call.
-    assert source.calls == 1
-    assert _user_texts(sent[1])[-1] == first_user
-    # The system prompt never carries a RUN source.
-    assert "probe" not in sent[0][0].content
-    # The store keeps the clean user message.
-    assert session.context.store.messages[0].content == "what changed?"
-
-
-async def test_second_run_regathers_run_source(tmp_path):
-    source = _CountingLiveSource("probe", Placement.RUN)
-    agent, session, llm = await _session_with_source(
-        tmp_path,
-        source,
-        [
-            GenerateResponse(text="hi", tool_calls=None),
-            GenerateResponse(text="hi again", tool_calls=None),
-        ],
-    )
 
     session.context.add(Message(role=Role.USER, content="run one"))
     async for _ in agent.run(session.context):
         pass
+    (ws / "AGENTS.md").write_text("v2")
     session.context.add(Message(role=Role.USER, content="run two"))
     async for _ in agent.run(session.context):
         pass
 
-    assert source.calls == 2
-    second_user = _user_texts(_sent_messages(llm)[1])[-1]
-    assert second_user.startswith("run two")
-    assert "live gather 2" in second_user
-
-
-async def test_call_source_gathered_every_llm_call(tmp_path):
-    source = _CountingLiveSource("watcher", Placement.CALL)
-    agent, session, llm = await _session_with_source(
-        tmp_path,
-        source,
-        [
-            GenerateResponse(
-                text="checking",
-                tool_calls=[ToolCall(id="tc_1", name="test_tool", arguments={})],
-            ),
-            GenerateResponse(text="done", tool_calls=None),
-        ],
-    )
-    session.context.add(Message(role=Role.USER, content="go"))
-
-    async for _ in agent.run(session.context):
-        pass
-
-    assert source.calls == 2
     sent = _sent_messages(llm)
-    # Call 1: merged into the trailing user message.
-    assert "live gather 1" in _user_texts(sent[0])[-1]
-    # Call 2: standalone carrier after the tool result.
-    assert sent[1][-1].role is Role.USER
-    assert "live gather 2" in sent[1][-1].content
-    assert sent[1][-2].role is Role.TOOL
+    assert [call[0].content for call in sent] == ["Rules: v1"] * 3
+    # Nothing is added to the user's messages: the model sees them as stored.
+    assert _user_texts(sent[2]) == ["run one", "run two"]
 
 
-async def test_streaming_run_assembles_like_nonstreaming(tmp_path):
-    source = _CountingLiveSource("probe", Placement.RUN)
-
+async def test_streaming_run_sends_the_rendered_prompt(tmp_path):
     captured: list[list[Message]] = []
 
     async def _gen():
@@ -651,7 +557,6 @@ async def test_streaming_run_assembles_like_nonstreaming(tmp_path):
         llm=llm,
         tools=[],
         prompt="you are a test agent",
-        context_sources=[source],
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
     session = await agent.create_session()
@@ -660,63 +565,14 @@ async def test_streaming_run_assembles_like_nonstreaming(tmp_path):
     async for _ in agent.run(session.context, stream=True):
         pass
 
-    assert len(captured) == 1
-    user = _user_texts(captured[0])[-1]
-    assert user.startswith("hello")
-    assert "live gather 1" in user
-
-
-async def test_factories_partition_session_and_live_sources(tmp_path):
-    run_src = _CountingLiveSource("liveProbe", Placement.RUN)
-    session_src = _CountingSource()  # bare → SESSION
-    base = tmp_path / "sessions"
-    agent = _make_factory_agent(context_sources=[session_src, run_src], base_dir=base)
-
-    created = await agent.create_session()
-    await created.context.ensure_session_gathered()
-    prompt = created.context.get_messages()[0].content
-    assert "gathered 1" in prompt  # SESSION source in the rendered prompt
-    assert "liveProbe" not in prompt  # RUN source stays out
-
-    created.context.add(Message(role=Role.USER, content="hi"))
-    msgs = await created.context.assemble()
-    assert '<context name="liveProbe">' in msgs[-1].content
-
-    # load_session re-attaches the live sources too.
-    loaded = await agent.load_session(created.session_id)
-    loaded.context.add(Message(role=Role.USER, content="again"))
-    msgs = await loaded.context.assemble()
-    assert '<context name="liveProbe">' in msgs[-1].content
-
-
-def test_default_prompt_puts_git_status_on_message_channel():
-    def _by_placement(agent, placement):
-        return [s for s in agent.context_sources if source_placement(s) is placement]
-
-    # Custom prompt → no default git/tree sources, but AGENTS.md rides
-    # alongside every agent (RUN-placed), so it's the sole live source.
-    agent = _make_factory_agent()
-    live = [
-        s for s in agent.context_sources if source_placement(s) is not Placement.SESSION
+    assert [(m.role, m.content) for m in captured[0]] == [
+        (Role.SYSTEM, "you are a test agent"),
+        (Role.USER, "hello"),
     ]
-    assert [type(s).__name__ for s in live] == ["AgentsMdSource"]
-    # WorkspaceSource rides every identity, first in line.
-    assert isinstance(agent.context_sources[0], WorkspaceSource)
-
-    llm = _make_llm(return_value=GenerateResponse(text="hi", tool_calls=None))
-    llm.model = "test-model"
-    llm.backend = "openai"
-    default_agent = Agent(llm=llm, tools=[])  # default prompt
-    run_sources = _by_placement(default_agent, Placement.RUN)
-    session_sources = _by_placement(default_agent, Placement.SESSION)
-    assert any(isinstance(s, GitStatusSource) for s in run_sources)
-    assert all(not isinstance(s, GitStatusSource) for s in session_sources)
-    assert any(isinstance(s, DirectoryTreeSource) for s in session_sources)
 
 
-async def test_default_agent_injects_git_status_into_user_message(tmp_path):
-    """End to end in a real git repo: git status rides the merged user
-    message, not the system prompt."""
+async def test_default_agent_puts_git_status_in_the_system_prompt(tmp_path):
+    """End to end in a real git repo, with the default prompt."""
     import asyncio
 
     ws = tmp_path / "ws"
@@ -755,12 +611,11 @@ async def test_default_agent_injects_git_status_into_user_message(tmp_path):
     async for _ in agent.run(session.context):
         pass
 
-    # The gathered (post-run) system prompt never carries a RUN source.
-    assert '<context name="gitStatus">' not in session.context.system_prompt
-
-    sent_user = _user_texts(_sent_messages(llm)[0])[-1]
-    assert '<context name="gitStatus">' in sent_user
-    assert "Branch:" in sent_user
+    [sent] = _sent_messages(llm)
+    assert "<git_status>" in sent[0].content
+    assert "Branch:" in sent[0].content
+    assert f"Working directory: {ws}" in sent[0].content
+    assert _user_texts(sent) == ["status?"]
 
 
 # ---- observability (run.start / call.response / run.end) -------------------
@@ -962,9 +817,8 @@ async def test_bare_context_emits_nothing_and_runs_unchanged():
 
 
 async def test_run_start_carries_fully_rendered_prompt():
-    """run.start must record the prompt the run's calls will see: the
-    SESSION gather happens before the event is emitted (run 1), and the
-    cached snapshot keeps later runs identical."""
+    """run.start must record the prompt the run's calls will see: it is
+    rendered before the event is emitted (run 1), and later runs keep it."""
 
     llm = _traced_llm(
         [
@@ -973,10 +827,7 @@ async def test_run_start_carries_fully_rendered_prompt():
         ]
     )
     agent = Agent(llm=llm, tools=[])
-    context, rec = _recorded_context(
-        behavior_prompt="sys",
-        context_sources=[_CountingSource()],
-    )
+    context, rec = _recorded_context(prompt="sys {{ workspace.date }}")
 
     context.add(Message(role=Role.USER, content="go"))
     async for _ in agent.run(context):
@@ -987,37 +838,38 @@ async def test_run_start_carries_fully_rendered_prompt():
 
     starts = [env.event for env in rec.envelopes if isinstance(env.event, RunStart)]
     assert len(starts) == 2
-    assert starts[0].system_prompt.startswith("sys")
-    assert "gathered 1" in starts[0].system_prompt  # rendered, not bare
-    # Run 2 re-emits the same snapshot — gathered once per context.
+    assert starts[0].system_prompt.startswith("sys 20")  # rendered, not bare
+    # Run 2 re-emits the same prompt — rendered once per context.
     assert starts[1].system_prompt == starts[0].system_prompt
     assert starts[0].system_prompt == context.system_prompt
 
 
-# ---- load_prompt (identity resolution, relocated from the deleted builder) --
+# ---- the prompt template ------------------------------------------------------
 
 
-class TestLoadPrompt:
-    def test_none_loads_default(self):
-        from minimal_agent.agent.agent import load_prompt
+class TestPrompt:
+    async def test_none_renders_the_default(self):
+        agent = Agent(llm=_make_llm(), tools=[])
+        context = Context(prompt=agent.template)
+        await context.ensure_prompt_rendered()
+        assert "software engineering" in context.system_prompt.lower()
+        assert "{%" not in context.system_prompt
 
-        result = load_prompt(None)
-        assert "software engineering" in result.lower() or "tool" in result.lower()
-        assert len(result) > 50
+    async def test_text_is_a_template(self):
+        agent = Agent(llm=_make_llm(), tools=[], prompt="You are {{ 'a test' }}.")
+        context = Context(prompt=agent.template)
+        await context.ensure_prompt_rendered()
+        assert context.system_prompt == "You are a test."
 
-    def test_string_returns_as_is(self):
-        from minimal_agent.agent.agent import load_prompt
-
-        assert load_prompt("You are a test agent.") == "You are a test agent."
-
-    def test_path_reads_file(self, tmp_path):
+    async def test_path_reads_the_file(self, tmp_path):
         from pathlib import Path
-
-        from minimal_agent.agent.agent import load_prompt
 
         prompt_file = tmp_path / "my_prompt.md"
         prompt_file.write_text("Custom prompt content.")
-        assert load_prompt(Path(prompt_file)) == "Custom prompt content."
+        agent = Agent(llm=_make_llm(), tools=[], prompt=Path(prompt_file))
+        context = Context(prompt=agent.template)
+        await context.ensure_prompt_rendered()
+        assert context.system_prompt == "Custom prompt content."
 
 
 # ---- pluggable Context class (context_cls) ---------------------------------
@@ -1094,7 +946,7 @@ async def test_projection_shapes_what_the_llm_sees_without_touching_the_store():
     llm = _make_llm(return_value=GenerateResponse(text="ok", tool_calls=None))
     agent = Agent(llm=llm, tools=[], context_cls=_LastTwoContext)
 
-    context = agent.context_cls(behavior_prompt="sys")
+    context = agent.context_cls(prompt="sys")
     for i in range(5):
         context.add(Message(role=Role.USER, content=f"m{i}"))
 
@@ -1111,12 +963,3 @@ async def test_projection_shapes_what_the_llm_sees_without_touching_the_store():
         "m3",
         "m4",
     ]
-
-
-def test_an_agent_with_the_sleep_tool_gets_the_wakeup_source():
-    llm = _make_llm()
-    with_sleep = Agent(llm=llm, tools=[Sleep()], prompt="p", context_sources=[])
-    without = Agent(llm=llm, tools=[], prompt="p", context_sources=[])
-
-    assert any(isinstance(s, WakeupSource) for s in with_sleep.context_sources)
-    assert not any(isinstance(s, WakeupSource) for s in without.context_sources)

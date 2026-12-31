@@ -138,7 +138,6 @@ def make_setup(tmp_path: Path):
             llm,
             tools=tools,
             prompt="Test agent.",
-            context_sources=[],
             shell=LocalShell(tmp_path),
             session_manager=SessionManager(base_dir=tmp_path / "sessions"),
         )
@@ -183,16 +182,6 @@ async def test_sleep_suspends_the_run_and_books_a_wakeup(make_setup):
     assert len(setup.llm.sent) == 1
 
 
-async def test_the_agent_is_told_the_time_each_run(make_setup):
-    setup = make_setup(["Hi."])
-    sid = await setup.client.create()
-
-    await setup.client.send(sid, "hello")
-    await setup.worker.run_until_idle()
-
-    assert '<context name="wakeup">\nNow: ' in setup.last_prompt()
-
-
 async def test_the_wakeup_runs_the_agent_with_its_note(make_setup, monkeypatch):
     setup = make_setup([sleep(600, "check deploy #42"), "Deploy #42 is live."])
     sid = await setup.client.create()
@@ -207,7 +196,6 @@ async def test_the_wakeup_runs_the_agent_with_its_note(make_setup, monkeypatch):
         (Role.USER, "<reminder>\ncheck deploy #42\n</reminder>"),
         (Role.ASSISTANT, "Deploy #42 is live."),
     ]
-    assert "You have a wake-up booked" not in setup.last_prompt()
     assert await setup.client.pending(sid) == []
     assert setup.last_status(sid) == RunEndStatus.COMPLETED
 
@@ -225,7 +213,7 @@ async def test_the_wakeup_waits_until_it_is_due(make_setup, monkeypatch):
     assert len(await setup.client.pending(sid)) == 1
 
 
-async def test_a_message_keeps_the_wakeup_and_the_agent_is_told(make_setup):
+async def test_a_message_keeps_the_wakeup(make_setup):
     setup = make_setup([sleep(600, "check deploy #42"), "Still waiting on it."])
     sid = await setup.client.create()
     await setup.client.send(sid, "deploy it")
@@ -236,10 +224,6 @@ async def test_a_message_keeps_the_wakeup_and_the_agent_is_told(make_setup):
     await setup.worker.run_until_idle()
 
     assert [i.id for i in await setup.client.pending(sid)] == [wakeup.id]
-    assert (
-        f"You have a wake-up booked for {wakeup.run_at:%Y-%m-%d %H:%M:%S} UTC: "
-        '"check deploy #42". Call cancel_sleep if you no longer need it.'
-    ) in setup.last_prompt()
 
 
 async def test_sleeping_again_moves_the_wakeup(make_setup):

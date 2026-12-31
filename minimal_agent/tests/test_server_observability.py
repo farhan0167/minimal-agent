@@ -58,7 +58,7 @@ async def _recorded_session(tmp_path, *, calls=2):
     session = await manager.create_session(
         model="test-model",
         backend="openai",
-        behavior_prompt="you are helpful",
+        prompt="you are helpful",
         context_cls=_ElidingContext,
     )
     events = session.context.events
@@ -88,7 +88,6 @@ def _client(tmp_path) -> TestClient:
         llm=StubLLM(),
         tools=[],
         prompt="You are a test agent.",
-        context_sources=[],
     )
     return TestClient(App(agents=agent, sessions_dir=tmp_path / "sessions"))
 

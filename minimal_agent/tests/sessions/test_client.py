@@ -61,7 +61,6 @@ def make_agent(tmp_path: Path, llm, tools=()) -> Agent:
         llm,
         tools=list(tools),
         prompt="Test agent.",
-        context_sources=[],
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )
 
@@ -397,7 +396,6 @@ async def test_delete_closes_the_sessions_shell(tmp_path):
         ScriptedLLM([]),
         tools=[],
         prompt="Test agent.",
-        context_sources=[],
         shell=LocalShell(tmp_path),
         session_manager=SessionManager(base_dir=tmp_path / "sessions"),
     )

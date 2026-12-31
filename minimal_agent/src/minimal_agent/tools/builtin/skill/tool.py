@@ -1,7 +1,7 @@
 """The `skill` tool — Phase 2 of the two-phase skill loading pattern.
 
-Phase 1 (the lightweight skill list) is injected into the system prompt by
-`SkillsContextSource`. This tool handles Phase 2: the model calls it with a
+Phase 1 (the lightweight skill list) is in the system prompt: the prompt
+template's `skills` variable. This tool handles Phase 2: the model calls it with a
 skill name, and receives the full SKILL.md contents as a tool result. The
 model then follows those instructions.
 

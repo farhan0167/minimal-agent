@@ -84,7 +84,6 @@ async def start(connect, tmp_path):
             llm,
             tools=list(tools),
             prompt="Test agent.",
-            context_sources=[],
             session_manager=SessionManager(storage=storage),
         )
         agents = {"default": agent}
@@ -307,7 +306,6 @@ def agents_on(llm) -> dict[str, Agent]:
             llm,
             tools=[],
             prompt="Test agent.",
-            context_sources=[],
         )
     }
 

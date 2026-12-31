@@ -15,10 +15,11 @@ from pydantic import BaseModel
 
 from minimal_agent.agent import Context, SessionManager, SessionView, Workspace
 from minimal_agent.agent.scope import NullScope
-from minimal_agent.context_sources import Placement
-from minimal_agent.events import SourceFailed
+from minimal_agent.events import ContextCompacted
 from minimal_agent.files import LocalFiles
-from minimal_agent.llm.types import Message, Role, ToolCall
+from minimal_agent.llm.types import CompactionReason, Message, Role, ToolCall
+from minimal_agent.prompt.built_ins import BUILT_IN
+from minimal_agent.prompt.template import PromptTemplate
 from minimal_agent.tools import BaseTool, ToolContext
 
 
@@ -175,18 +176,6 @@ class _EnvCapturingTool(BaseTool[_In, str]):
         return "ok"
 
 
-class _EnvCapturingSource:
-    name = "capture"
-    placement = Placement.RUN
-
-    def __init__(self) -> None:
-        self.seen: SessionView | None = None
-
-    async def gather(self, session: SessionView) -> str | None:
-        self.seen = session
-        return None
-
-
 class TestWiring:
     async def test_tool_receives_the_contexts_env(self, tmp_path):
         from minimal_agent.tools import dispatch
@@ -203,14 +192,19 @@ class TestWiring:
         # Identity, not equality: the very same env object.
         assert tool.seen is session.context.session
 
-    async def test_gather_receives_the_contexts_env(self, tmp_path):
-        source = _EnvCapturingSource()
-        session = await _session(tmp_path, context_sources=[source])
-        session.context.add(Message(role=Role.USER, content="hi"))
+    async def test_built_ins_receive_the_contexts_env(self, tmp_path, monkeypatch):
+        seen: list[SessionView] = []
 
-        await session.context.assemble()
+        async def capture(session: SessionView) -> str:
+            seen.append(session)
+            return ""
 
-        assert source.seen is session.context.session
+        monkeypatch.setitem(BUILT_IN, "agents_md", capture)
+        session = await _session(tmp_path, prompt="{{ agents_md }}")
+
+        await session.context.ensure_prompt_rendered()
+
+        assert seen == [session.context.session]
 
     async def test_one_env_per_context_for_its_lifetime(self, tmp_path):
         ctx = (await _session(tmp_path)).context
@@ -236,55 +230,40 @@ class _RememberTool(BaseTool[_In, str]):
         return "ok"
 
 
-class _NotesSource:
-    """Reads back what the tool wrote — impossible to write before the env,
-    which is the whole point."""
-
-    name = "notes"
-    placement = Placement.RUN
-
-    async def gather(self, session: SessionView) -> str | None:
-        path = session.state_dir / "notes.jsonl"
-        if not path.exists():
-            return None
-        return "\n".join(
-            json.loads(line)["note"] for line in path.read_text().splitlines()
-        )
-
-
 async def test_two_concurrent_sessions_never_cross_contaminate(tmp_path):
-    """One agent, two live sessions, a stateful tool writing to state_dir and
-    a source reading it back. Each session sees exactly its own notes."""
+    """One template, two live sessions, each with its own variables and a
+    stateful tool writing to state_dir. Each session sees exactly its own."""
     from minimal_agent.tools import dispatch
 
     manager = _manager(tmp_path)
-    source = _NotesSource()  # ONE source object, serving both sessions
+    template = PromptTemplate("You serve {{ company }}.")
 
-    async def new_session(note: str):
+    async def new_session(company: str):
         return await manager.create_session(
-            model="test-model", backend="openai", context_sources=[source]
+            model="test-model",
+            backend="openai",
+            prompt=template,
+            variables={"company": company},
         )
 
     s1, s2 = await new_session("alpha"), await new_session("beta")
 
     async def run(session, note: str) -> str:
-        tool = _RememberTool(note)
         await dispatch(
             ToolCall(id="c", name="remember", arguments={}),
-            {"remember": tool},
+            {"remember": _RememberTool(note)},
             ToolContext(session=session.context.session),
         )
-        session.context.add(Message(role=Role.USER, content="what do you know?"))
+        session.context.add(Message(role=Role.USER, content="who do you serve?"))
         msgs = await session.context.assemble()
-        return msgs[-1].content
+        return msgs[0].content
 
     a, b = await asyncio.gather(run(s1, "alpha"), run(s2, "beta"))
 
-    assert "alpha" in a and "beta" not in a
-    assert "beta" in b and "alpha" not in b
-    # And the state landed in each session's own directory.
-    assert (tmp_path / "sessions" / s1.session_id / "state" / "notes.jsonl").exists()
-    assert (tmp_path / "sessions" / s2.session_id / "state" / "notes.jsonl").exists()
+    assert (a, b) == ("You serve alpha.", "You serve beta.")
+    for session, note in ((s1, "alpha"), (s2, "beta")):
+        notes = tmp_path / "sessions" / session.session_id / "state" / "notes.jsonl"
+        assert notes.read_text() == json.dumps({"note": note}) + "\n"
 
 
 # ---- events: user code participates in the trace ----------------------------
@@ -295,19 +274,23 @@ async def test_two_concurrent_sessions_never_cross_contaminate(tmp_path):
 # unknown types) is its own change; see the spec's extension gallery #4.
 
 
+_COMPACTED = ContextCompacted(
+    through=1, summary_index=2, tokens_before=10, reason=CompactionReason.MANUAL
+)
+
+
 async def test_env_emitter_writes_to_the_session_trace(tmp_path):
     session = await _session(tmp_path)
 
-    session.context.session.events.emit(SourceFailed(source="flaky", error="OSError"))
+    session.context.session.events.emit(_COMPACTED)
 
     trace = (tmp_path / "sessions" / session.session_id / "events.jsonl").read_text()
-    assert '"source.failed"' in trace
-    assert '"flaky"' in trace
+    assert '"context.compacted"' in trace
 
 
 def test_bare_view_emit_is_a_no_op():
     """Fire-and-forget: emitting on an unrecorded env goes nowhere, safely."""
-    Context().session.events.emit(SourceFailed(source="flaky", error="OSError"))
+    Context().session.events.emit(_COMPACTED)
 
 
 # ---- spawn: the one door back into the recording tree -----------------------
@@ -319,7 +302,7 @@ class TestSpawn:
         session.context.add(Message(role=Role.USER, content="parent msg"))
 
         with session.context.session.spawn(spawned_by="t", task="sub") as scope:
-            child = scope.new_context(behavior_prompt="child")
+            child = scope.new_context(prompt="child")
 
             # Private by default, mirroring how its transcript already works.
             assert child.session.state_dir != session.context.session.state_dir

@@ -44,7 +44,6 @@ def make_app(tmp_path) -> App:
         llm=_LLM(),
         tools=[],
         prompt="You are a test agent.",
-        context_sources=[],
     )
     return App(agents=agent, sessions_dir=tmp_path / "sessions")
 
