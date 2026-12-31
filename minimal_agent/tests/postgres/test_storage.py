@@ -52,6 +52,17 @@ async def test_the_last_call_reads_back(storage):
     assert (await storage.read_session("s1")).last_call == saved.last_call
 
 
+async def test_the_variables_and_prompt_blob_read_back(storage):
+    saved = meta("s1")
+    saved.variables = {"plan": "enterprise", "seats": 40, "tags": ["a", None]}
+    saved.prompt_blob = "sha256:abc"
+    storage.save_session(saved)
+
+    read = await storage.read_session("s1")
+    assert read.variables == saved.variables
+    assert read.prompt_blob == "sha256:abc"
+
+
 async def test_reading_an_unknown_session_raises(storage):
     with pytest.raises(SessionNotFoundError):
         await storage.read_session("nope")

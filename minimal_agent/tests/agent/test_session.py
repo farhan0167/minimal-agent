@@ -193,6 +193,19 @@ async def test_read_meta_returns_metadata(tmp_path):
     assert meta.backend == _BACKEND
 
 
+async def test_meta_from_before_variables_reads_with_none(tmp_path):
+    session = await _create(tmp_path)
+    path = tmp_path / session.session_id / "session.json"
+    on_disk = json.loads(path.read_text())
+    del on_disk["variables"], on_disk["prompt_blob"]
+    path.write_text(json.dumps(on_disk))
+
+    meta = await SessionManager(base_dir=tmp_path).read_meta(session.session_id)
+
+    assert meta.variables == {}
+    assert meta.prompt_blob is None
+
+
 async def test_read_meta_does_not_touch_messages(tmp_path):
     """read_meta reads only session.json — a corrupt JSONL is irrelevant."""
     session = await _create(tmp_path)
