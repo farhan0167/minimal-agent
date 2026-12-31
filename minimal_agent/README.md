@@ -735,7 +735,7 @@ async def invoke(self, args, ctx: ToolContext) -> str:
     ) as scope:
         # the scope builds the sub-agent's context: its conversation and
         # events record into the child's own directory, never the parent's
-        context = scope.new_context(behavior_prompt=...)
+        context = scope.new_context(prompt=my_agent.template)
         context.add(Message(role=Role.USER, content=args.task))
         async for msg in my_agent.run(context):
             ...
@@ -804,7 +804,7 @@ Sessions record what happens as they run — no wiring needed. Everything that h
         └── calls.jsonl      # its own call audit
 ```
 
-`events.jsonl` answers *"what happened, when?"* — a run started, a call took 2.7s and used 876 tokens, a tool was denied after 8 seconds of deliberation, a sub-agent was spawned and completed. `calls.jsonl` + `blobs/` answer *"what exactly did the model see?"* — every call's full input (system prompt, projected messages, injected live blocks, tool schemas) is reconstructible, byte-exactly, from the session directory alone. Both guarantees hold for every agent in the tree: a sub-agent's record is the same shape as the main agent's, just one directory down.
+`events.jsonl` answers *"what happened, when?"* — a run started, a call took 2.7s and used 876 tokens, a tool was denied after 8 seconds of deliberation, a sub-agent was spawned and completed. `calls.jsonl` + `blobs/` answer *"what exactly did the model see?"* — every call's full input (system prompt, projected messages, tool schemas) is reconstructible, byte-exactly, from the session directory alone. Both guarantees hold for every agent in the tree: a sub-agent's record is the same shape as the main agent's, just one directory down.
 
 Read it back with the audit API:
 

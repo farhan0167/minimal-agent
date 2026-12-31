@@ -33,7 +33,7 @@ load_dotenv()
 
 workspace = Path.cwd()
 
-# The behavior prompt shapes the agent's identity — here, a read-only researcher.
+# The prompt shapes the agent's identity — here, a read-only researcher.
 # Resolved relative to this file so it's found no matter where you run from.
 behavior = Path(__file__).parent / "behavior.md"
 
