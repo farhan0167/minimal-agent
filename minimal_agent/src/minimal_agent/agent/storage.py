@@ -20,7 +20,6 @@ import hashlib
 import json
 import logging
 from enum import StrEnum
-from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from ..llm.types import Message
@@ -98,11 +97,6 @@ class Storage(Protocol):
 
     async def read_blob(self, session_id: str, ref: str) -> str:
         """Raises BlobNotFoundError."""
-        ...
-
-    def state_dir(self, session_id: str, scope: str) -> Path:
-        """A folder on this machine for the scope's own files
-        (SessionView.state_dir). The framework never reads it."""
         ...
 
     async def flush(self) -> None:
@@ -205,9 +199,6 @@ class Recording:
         if scope is None:
             return None
         return Recording(self.storage, self.session_id, scope)
-
-    def state_dir(self) -> Path:
-        return self.storage.state_dir(self.session_id, self.scope)
 
     def __repr__(self) -> str:
         where = f"/{self.scope}" if self.scope else ""

@@ -517,7 +517,7 @@ There's nothing to set up in the database. On startup, the tables are created in
 Things to know:
 
 - **Every process needs the same agents.** Use the same names and the same tools: any worker may run any session.
-- **Local files, shells and jobs stay on their machine.** A session may run on a different worker each time, and each worker has its own disk and processes: a `LocalFiles` folder, a `LocalShell` and its jobs, and the session's `state_dir`. Give `LocalFiles` a folder every worker mounts if file work must follow the session.
+- **Local files, shells and jobs stay on their machine.** A session may run on a different worker each time, and each worker has its own disk and processes: a `LocalFiles` folder, and a `LocalShell` and its jobs. Give `LocalFiles` a folder every worker mounts if file work must follow the session.
 - **Connect directly, or through a pooler in session mode.** A worker holds a lock on its connection for as long as it runs a session, and PgBouncer's default transaction mode breaks that.
 - **Stopping a worker is safe.** On Ctrl+C or SIGTERM (`docker stop`), its runs stop at their next step, and another worker carries them on.
 - **Failures are retried.** An error around the agent, such as the database going away, is retried 5 times with backoff, then the items are marked failed. Errors inside the agent end the run, as with files.
@@ -564,14 +564,13 @@ The **projection** is the seam between the two: the store is the durable transcr
 | Facet | What it is |
 |---|---|
 | `session.files`, `session.shell` | Where the agent *acts*: the session's files and shell, or `None` (see [Files and shell](#files-and-shell)) |
-| `session.state_dir` | Where the agent *remembers* — a per-session directory (`<session_dir>/state/`), yours to write, never touched by the framework, re-attached on `load_session()` |
 | `session.transcript` | The conversation so far, read-only, with a `tool_calls(name=...)` helper |
 | `session.events` | The session's event emitter — fire-and-forget, lands in `events.jsonl` |
 | `session.id` | The session's id (`None` for a bare, unrecorded `Context`) |
 | `session.variables` | The host's variables for the session, read-only (see [System Prompt](#system-prompt)) |
 | `session.spawn(...)` | Open a recorded child scope for a nested agent (see [Scope](#scope), next) |
 
-Everything session-specific reaches a tool through the view, per call — never through its constructor. That's what makes tools stateless objects: one instance safely serves every session its agent runs, even concurrently. An unrecorded `Context()` still gets a fully functional view (tempdir-backed `state_dir`, empty transcript), so the same code runs everywhere — it just doesn't persist.
+Everything session-specific reaches a tool through the view, per call — never through its constructor. That's what makes tools stateless objects: one instance safely serves every session its agent runs, even concurrently. An unrecorded `Context()` still gets a fully functional view (no id, empty transcript), so the same code runs everywhere — it just doesn't persist.
 
 ### Scope
 
@@ -794,8 +793,6 @@ Sessions record what happens as they run — no wiring needed. Everything that h
 ├── calls.jsonl      # one provenance record per LLM call
 ├── blobs/           # content-addressed system prompts and tool schemas,
 │                    # shared by every agent in the session
-├── state/           # user land: written via session.state_dir, never touched
-│                    # by the framework
 └── agents/          # one directory per nested agent
     └── a-3f9c21ab/
         ├── agent.json       # who spawned it, task, status, usage, model
@@ -994,7 +991,7 @@ The `input_schema` docstring becomes the tool description the LLM sees. Field de
 - `permission_description(args)` — what the call will do, as the user reads it when asked
 - `render_result_for_assistant(out)` — control what the LLM sees as the tool result
 
-`ctx.session` is the [session view](#session-view) — read the conversation so far (`ctx.session.transcript`), remember things across calls and runs (`ctx.session.state_dir`), or spawn a recorded sub-agent (`ctx.session.spawn(...)`). Keep session state out of your tool's constructor: one tool instance serves every session its agent runs.
+`ctx.session` is the [session view](#session-view) — read the conversation so far (`ctx.session.transcript`), read and write the session's files (`ctx.session.files`), or spawn a recorded sub-agent (`ctx.session.spawn(...)`). Keep session state out of your tool's constructor: one tool instance serves every session its agent runs.
 
 ### 4. Give each session its own variables
 
@@ -1153,7 +1150,7 @@ class RedactingContext(Context):
         super().add(msg)
 ```
 
-`assemble()` is `async`, so a subclass can do real work per call — consult a token budget against the model's true limit, fetch from a vector store, summarize when the transcript crosses a threshold. It gets the run's LLM as `assemble(llm=...)`. Three more hooks are how `CompactingContext` works, and do nothing on `Context`: `record_usage(usage)` after each call, `restore_last_call(last_call)` when a session is loaded, and `on_overflow(llm)` when the backend refuses a call as too long (return `True` once `project()` returns less, to have the call tried again). And since a subclass gets `self._session.state_dir` (a real directory the framework never touches), it can cache what it computes and survive a resume.
+`assemble()` is `async`, so a subclass can do real work per call — consult a token budget against the model's true limit, fetch from a vector store, summarize when the transcript crosses a threshold. It gets the run's LLM as `assemble(llm=...)`. Three more hooks are how `CompactingContext` works, and do nothing on `Context`: `record_usage(usage)` after each call, `restore_last_call(last_call)` when a session is loaded, and `on_overflow(llm)` when the backend refuses a call as too long (return `True` once `project()` returns less, to have the call tried again).
 
 #### Projection and the audit trail
 

@@ -3,7 +3,7 @@
 The *outside* view of a session is `Session`/`SessionManager` (create, load,
 list). The *plumbing* is `Scope` (how a session records itself). This module
 is the third view: what code running **within** a session sees — its
-identity, its conversation so far, a place to remember things, a way to be
+identity, its conversation so far, its files and shell, a way to be
 observed, a way to spawn children.
 
 One view is minted alongside every `Context` (in `Scope.new_context()`) and
@@ -13,15 +13,12 @@ through it — never through a tool's constructor, which would be agent-level
 state shared across every session that agent serves.
 
 Each field is a *facet*: the narrowest interface that serves its consumer.
-The transcript is structurally read-only, events are fire-and-forget, and
-`state_dir` is a fenced-off directory the framework never touches. New
-session-scoped capabilities land here as new fields, additively.
+The transcript is structurally read-only and events are fire-and-forget.
+New session-scoped capabilities land here as new fields, additively.
 """
 
-import tempfile
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractContextManager
-from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, overload
 
@@ -89,13 +86,6 @@ class SessionView:
 
     Handed to every tool invocation (`ToolContext.session`) and to the
     prompt's built-in variables. Facets, not internals.
-
-    The pair worth keeping straight:
-
-        workspace   where the agent *acts*: its files and shell, which the
-                    app chooses for the session
-        state_dir   where the agent *remembers*: a folder private to this
-                    session
     """
 
     def __init__(
@@ -104,7 +94,6 @@ class SessionView:
         scope: "Scope",
         session_id: str | None = None,
         workspace: Workspace | None = None,
-        state_dir: Path | None = None,
         wakeup: WakeupFacet | None = None,
         variables: "Mapping[str, Value] | None" = None,
     ) -> None:
@@ -112,8 +101,6 @@ class SessionView:
         self._variables = MappingProxyType(dict(variables or {}))
         self._session_id = session_id
         self._workspace = workspace if workspace is not None else Workspace()
-        # None ⇒ unrecorded: state_dir lazily mints a tempdir on first use.
-        self._state_dir = state_dir
         self._transcript = Transcript(scope.store)
         self._wakeup = wakeup if wakeup is not None else NoWakeup()
 
@@ -157,28 +144,6 @@ class SessionView:
         return self._scope.events
 
     @property
-    def state_dir(self) -> Path:
-        """Per-session user land — where the agent remembers.
-
-        Recorded sessions: the folder the Storage gives the scope
-        (FileStorage: `<session folder>/state/`), created on first access
-        and re-attached by `load_session()`, so a note written in run 1 is
-        readable in run 40. Bare contexts: a lazily created tempdir —
-        scratch, evaporates, byte-identical behavior otherwise.
-
-        Always a real, writable directory: callers never branch on None.
-        The framework never reads, writes, migrates, or garbage-collects
-        anything under it. That fence is what keeps the rest of the session
-        directory private and evolvable.
-        """
-        if self._state_dir is None:
-            # Unrecorded: scratch space with the same shape, no durability.
-            # Best-effort cleanup is the OS tempdir policy's business.
-            self._state_dir = Path(tempfile.mkdtemp(prefix="minimal-agent-state-"))
-        self._state_dir.mkdir(parents=True, exist_ok=True)
-        return self._state_dir
-
-    @property
     def wakeup(self) -> WakeupFacet:
         """Book a time for the session to carry on. Only a host that can
         resume the session later provides one; everywhere else, sub-agents
@@ -195,8 +160,8 @@ class SessionView:
         """Open a recorded home for a nested agent.
 
         Yields the child `Scope`, whose `new_context()` builds the
-        sub-agent's Context (carrying the child's own view: child transcript,
-        child state_dir, same emitter tree). This is the one sanctioned route
+        sub-agent's Context (carrying the child's own view: child
+        transcript, same emitter tree). This is the one sanctioned route
         from extension code back into the recording tree — `spawn_agents` is
         the reference implementation.
         """

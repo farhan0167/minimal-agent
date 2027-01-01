@@ -71,15 +71,14 @@ class ToolContext:
     ask_callback: Optional[AskCallback] = field(default=None)
     # The session this tool call is running in, as seen from inside: its
     # files and shell (ctx.session.files, ctx.session.shell), the
-    # conversation so far (ctx.session.transcript), a
-    # per-session directory to remember things in (ctx.session.state_dir),
-    # the event seam, and spawn() for tools that run their own agent:
+    # conversation so far (ctx.session.transcript), the event seam, and
+    # spawn() for tools that run their own agent:
     #     with ctx.session.spawn(spawned_by=self.name, task=...,
     #                            tool_call_id=ctx.tool_call_id) as scope: ...
     # Everything session-specific arrives here, per call — never through a
     # tool's constructor, which is agent-level state shared across every
     # session that agent serves. Defaults to a bare view, so bare
-    # ToolContexts run unrecorded with tempdir-backed state.
+    # ToolContexts run unrecorded.
     session: "SessionView" = field(default_factory=_bare_session)
     # Id of the tool call being dispatched — stamped by the dispatcher so
     # tools can link child scopes to the exact call that spawned them.

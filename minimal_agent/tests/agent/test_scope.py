@@ -317,7 +317,6 @@ def test_recorded_scope_builds_the_given_context_class(tmp_path):
     assert isinstance(ctx, _SubContext)
     assert ctx.scope is scope
     assert ctx.session.id == "sess-1"
-    assert ctx.session.state_dir == _dir(tmp_path) / "state"
 
 
 def test_null_scope_builds_the_given_context_class():

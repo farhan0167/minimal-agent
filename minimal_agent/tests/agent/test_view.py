@@ -7,7 +7,6 @@ sessions with zero cross-talk. See
 """
 
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
@@ -90,51 +89,6 @@ class TestTranscript:
         ctx = (await _session(tmp_path)).context
         ctx.add(Message(role=Role.USER, content="hi"))
         assert ctx.session.transcript.tool_calls() == []
-
-
-# ---- state_dir: always a real, writable directory ---------------------------
-
-
-class TestStateDir:
-    async def test_recorded_session_gets_state_under_the_session_dir(self, tmp_path):
-        session = await _session(tmp_path)
-
-        state = session.context.session.state_dir
-
-        assert state == tmp_path / "sessions" / session.session_id / "state"
-        assert state.is_dir()
-
-    def test_bare_context_gets_a_tempdir(self, tmp_path):
-        """Unrecorded degrades to amnesiac, never to crippled: state_dir is
-        still a real writable path, it just evaporates."""
-        view = Context().session
-
-        state = view.state_dir
-
-        assert state.is_dir()
-        (state / "note.txt").write_text("scratch")
-        assert (state / "note.txt").read_text() == "scratch"
-
-    def test_bare_contexts_get_distinct_tempdirs(self):
-        assert Context().session.state_dir != Context().session.state_dir
-
-    async def test_survives_resume(self, tmp_path):
-        """The session-memory pattern: written in run 1, read in run 40.
-        No rebuild step, no host wiring — persistence locates itself."""
-        manager = _manager(tmp_path)
-        session = await manager.create_session(model="test-model", backend="openai")
-        (session.context.session.state_dir / "notes.md").write_text("- remember this\n")
-
-        loaded = await manager.load_session(session.session_id)
-
-        notes = loaded.context.session.state_dir / "notes.md"
-        assert notes.read_text() == "- remember this\n"
-
-    async def test_is_never_none(self, tmp_path):
-        """No consumer ever branches on presence — recorded or bare."""
-        for view in ((await _session(tmp_path)).context.session, Context().session):
-            assert isinstance(view.state_dir, Path)
-            assert view.state_dir.is_dir()
 
 
 # ---- identity ---------------------------------------------------------------
@@ -223,27 +177,9 @@ class TestWiring:
 # ---- the load-bearing test: multi-session correctness ------------------------
 
 
-class _RememberTool(BaseTool[_In, str]):
-    """Stateful by design — and session-correct anyway, because all
-    session-specific data arrives through the env, never the constructor."""
-
-    name = "remember"
-    input_schema = _In
-
-    def __init__(self, note: str) -> None:
-        self._note = note  # config, not state
-
-    async def invoke(self, args: _In, ctx: ToolContext) -> str:
-        with (ctx.session.state_dir / "notes.jsonl").open("a") as f:
-            f.write(json.dumps({"note": self._note}) + "\n")
-        return "ok"
-
-
 async def test_two_concurrent_sessions_never_cross_contaminate(tmp_path):
-    """One template, two live sessions, each with its own variables and a
-    stateful tool writing to state_dir. Each session sees exactly its own."""
-    from minimal_agent.tools import dispatch
-
+    """One template, two live sessions, each with its own variables. Each
+    session sees exactly its own."""
     manager = _manager(tmp_path)
     template = PromptTemplate("You serve {{ company }}.")
 
@@ -257,22 +193,14 @@ async def test_two_concurrent_sessions_never_cross_contaminate(tmp_path):
 
     s1, s2 = await new_session("alpha"), await new_session("beta")
 
-    async def run(session, note: str) -> str:
-        await dispatch(
-            ToolCall(id="c", name="remember", arguments={}),
-            {"remember": _RememberTool(note)},
-            ToolContext(session=session.context.session),
-        )
+    async def run(session) -> str:
         session.context.add(Message(role=Role.USER, content="who do you serve?"))
         msgs = await session.context.assemble()
         return msgs[0].content
 
-    a, b = await asyncio.gather(run(s1, "alpha"), run(s2, "beta"))
+    a, b = await asyncio.gather(run(s1), run(s2))
 
     assert (a, b) == ("You serve alpha.", "You serve beta.")
-    for session, note in ((s1, "alpha"), (s2, "beta")):
-        notes = tmp_path / "sessions" / session.session_id / "state" / "notes.jsonl"
-        assert notes.read_text() == json.dumps({"note": note}) + "\n"
 
 
 # ---- events: user code participates in the trace ----------------------------
@@ -306,16 +234,13 @@ def test_bare_view_emit_is_a_no_op():
 
 
 class TestSpawn:
-    async def test_child_env_has_its_own_state_and_transcript(self, tmp_path):
+    async def test_child_env_has_its_own_transcript(self, tmp_path):
         session = await _session(tmp_path)
         session.context.add(Message(role=Role.USER, content="parent msg"))
 
         with session.context.session.spawn(spawned_by="t", task="sub") as scope:
             child = scope.new_context(prompt="child")
 
-            # Private by default, mirroring how its transcript already works.
-            assert child.session.state_dir != session.context.session.state_dir
-            assert child.session.state_dir.is_dir()
             assert len(child.session.transcript) == 0
             assert len(session.context.session.transcript) == 1
 

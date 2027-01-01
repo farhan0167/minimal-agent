@@ -27,7 +27,7 @@ def file_storage(tmp_path):
 
 @pytest.fixture
 async def postgres_storage(connect, tmp_path):
-    storage = PostgresStorage(await connect(), state_dir=tmp_path / "state")
+    storage = PostgresStorage(await connect())
     yield storage
     await storage.close()
 
@@ -131,8 +131,6 @@ async def test_deleting_a_session_deletes_everything_it_has(storage):
     storage.save_session(meta("s1"))
     storage.append("s1", "", Log.MESSAGES, '{"n": 1}')
     storage.put_blob("s1", "sha256:abc", "big text")
-    state = storage.state_dir("s1", "")
-    state.mkdir(parents=True)
     await storage.flush()
 
     await storage.delete_session("s1")
@@ -140,12 +138,11 @@ async def test_deleting_a_session_deletes_everything_it_has(storage):
     with pytest.raises(SessionNotFoundError):
         await storage.read_session("s1")
     assert await storage.read("s1", "", Log.MESSAGES) == []
-    assert not state.exists()
 
 
 async def test_writes_reach_another_process_once_flushed(connect, tmp_path):
-    writer = PostgresStorage(await connect(), state_dir=tmp_path)
-    reader = PostgresStorage(await connect(), state_dir=tmp_path)
+    writer = PostgresStorage(await connect())
+    reader = PostgresStorage(await connect())
     writer.save_session(meta("s1"))
     writer.append("s1", "", Log.MESSAGES, '{"n": 1}')
 
@@ -156,8 +153,8 @@ async def test_writes_reach_another_process_once_flushed(connect, tmp_path):
 
 async def test_writes_are_saved_soon_without_a_flush(connect, tmp_path, monkeypatch):
     monkeypatch.setattr(storage_module, "FLUSH_DELAY", 0.01)
-    writer = PostgresStorage(await connect(), state_dir=tmp_path)
-    reader = PostgresStorage(await connect(), state_dir=tmp_path)
+    writer = PostgresStorage(await connect())
+    reader = PostgresStorage(await connect())
 
     writer.save_session(meta("s1"))
     await asyncio.sleep(0.2)
@@ -167,7 +164,7 @@ async def test_writes_are_saved_soon_without_a_flush(connect, tmp_path, monkeypa
 
 async def test_a_failed_flush_keeps_the_writes(connect, tmp_path):
     database = await connect()
-    storage = PostgresStorage(database, state_dir=tmp_path)
+    storage = PostgresStorage(database)
     storage.append("s1", "", Log.MESSAGES, '{"n": 1}')
 
     with pytest.raises(IntegrityError):
