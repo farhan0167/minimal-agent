@@ -2,8 +2,6 @@
 
 import asyncio
 import logging
-import shutil
-from pathlib import Path
 
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as upsert
@@ -14,8 +12,6 @@ from .database import Database
 from .models import BlobRow, RecordRow, SessionRow, SubAgentRow
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_STATE_DIR = Path(".minimal_agent/state")
 
 FLUSH_DELAY = 0.1
 """Seconds a write waits to be saved when nothing calls flush() first."""
@@ -107,16 +103,10 @@ class PostgresStorage:
     A read flushes first, so this process always reads its own writes.
 
     A session must be saved before anything else is written for it.
-
-    state_dir is the folder on this machine that holds each session's
-    SessionView.state_dir. It is not shared between machines.
     """
 
-    def __init__(
-        self, database: Database, *, state_dir: str | Path = DEFAULT_STATE_DIR
-    ) -> None:
+    def __init__(self, database: Database) -> None:
         self.database = database
-        self._state_dir = Path(state_dir)
         self._writes = _Writes()
         self._known_blobs: set[tuple[str, str]] = set()
         self._flushing = asyncio.Lock()
@@ -161,7 +151,6 @@ class PostgresStorage:
             await session.execute(
                 delete(SessionRow).where(SessionRow.session_id == session_id)
             )
-        shutil.rmtree(self._state_dir / session_id, ignore_errors=True)
 
     def save_agent_name(self, session_id: str, name: str) -> None:
         self._writes.agent_names[session_id] = name
@@ -236,12 +225,6 @@ class PostgresStorage:
         if body is None:
             raise BlobNotFoundError(f"blob {ref!r} not found for {session_id}")
         return body
-
-    def state_dir(self, session_id: str, scope: str) -> Path:
-        path = self._state_dir / session_id
-        for agent_id in scope.split("/") if scope else []:
-            path = path / "agents" / agent_id
-        return path
 
     async def flush(self) -> None:
         async with self._flushing:

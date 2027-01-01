@@ -203,8 +203,7 @@ class NullScope:
         from .context import Context
         from .view import SessionView
 
-        # The degraded view: no session id, tempdir-backed state
-        # (state_dir=None ⇒ lazily minted). Extension code cannot tell
+        # The degraded view: no session id. Extension code cannot tell
         # the difference except that nothing durable is written.
         cls = context_cls or Context
         return cls(
@@ -283,10 +282,6 @@ class RecordedScope:
         from .context import Context
         from .view import SessionView
 
-        # state_dir is user land: the framework never reads, writes, or
-        # migrates anything under it. Each scope has its own, so a
-        # sub-agent's state is private to it — the same way its transcript
-        # already is.
         cls = context_cls or Context
         return cls(
             prompt=prompt,
@@ -297,7 +292,6 @@ class RecordedScope:
                 scope=self,
                 session_id=self.recording.session_id,
                 workspace=workspace,
-                state_dir=self.recording.state_dir(),
                 wakeup=wakeup,
                 variables=variables,
             ),

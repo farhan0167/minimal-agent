@@ -27,8 +27,8 @@ def _openrouter_list(monkeypatch):
 def bare_view(folder: Path | None = None) -> SessionView:
     """An unrecorded SessionView for testing a source or tool in isolation.
 
-    Empty transcript, zero-sink emitter, tempdir-backed state_dir — the same
-    degraded view a bare Context() builds. With a folder, the session's
+    Empty transcript and a zero-sink emitter — the same degraded view a
+    bare Context() builds. With a folder, the session's
     files and shell are LocalFiles and LocalShell on it. Anything exercising
     state or the transcript should build a real session instead.
     """

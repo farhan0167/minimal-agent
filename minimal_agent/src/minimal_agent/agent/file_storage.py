@@ -29,9 +29,8 @@ class FileStorage:
             runs.jsonl
             calls.jsonl
             blobs/<sha256>     shared by every agent in the session
-            state/             SessionView.state_dir
-            agents/<agent_id>/ a sub-agent: agent.json, its own logs,
-                               state/ and agents/
+            agents/<agent_id>/ a sub-agent: agent.json, its own logs
+                               and agents/
 
     Writes go straight to the files, so flush() does nothing. One process
     at a time; use PostgresStorage for more.
@@ -127,9 +126,6 @@ class FileStorage:
         if not path.exists():
             raise BlobNotFoundError(f"blob {ref!r} not found in {path.parent}")
         return path.read_text()
-
-    def state_dir(self, session_id: str, scope: str) -> Path:
-        return self._dir(session_id, scope) / "state"
 
     async def flush(self) -> None:
         pass

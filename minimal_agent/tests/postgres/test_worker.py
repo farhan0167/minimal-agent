@@ -79,7 +79,7 @@ async def start(connect, tmp_path):
 
     async def start(llm, tools=(), **worker_kwargs) -> Process:
         database = await connect()
-        storage = PostgresStorage(database, state_dir=tmp_path / "state")
+        storage = PostgresStorage(database)
         agent = Agent(
             llm,
             tools=list(tools),
